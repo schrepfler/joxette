@@ -7,7 +7,7 @@ import type { SolSunburstNode } from '../../api/client'
 import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
 import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamColors } from './streamDraw'
 import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
-import { btnActive } from '../sol-editor/buttonStyles'
+import { Segmented } from '../../design/primitives'
 import {
   MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, nodesOfStep, revealNode, type SunArc,
   type SunColourMode,
@@ -36,7 +36,7 @@ export interface SunburstCanvasProps {
 }
 
 export type PathsChart = 'tree' | 'radial'
-const CHARTS: { id: PathsChart; label: string }[] = [{ id: 'tree', label: 'Tree' }, { id: 'radial', label: 'Radial' }]
+const CHARTS: { value: PathsChart; label: string }[] = [{ value: 'tree', label: 'Tree' }, { value: 'radial', label: 'Radial' }]
 /** Height kept free for the tree's horizontal scrollbar when it is wider than the panel. */
 const SCROLLBAR_H = 14
 
@@ -411,12 +411,7 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
       {empty ? <div className="sq-empty">{props.emptyText}</div> : (
         <>
           <div className="sb-toolbar">
-            <div role="group" aria-label="Chart" className="sb-charts">
-              {CHARTS.map(c => (
-                <button key={c.id} type="button" aria-pressed={c.id === chart} style={btnActive(c.id === chart)}
-                  onClick={() => { if (c.id !== chart) propsRef.current.onChart?.(c.id) }}>{c.label}</button>
-              ))}
-            </div>
+            <Segmented label="Chart" options={CHARTS} value={chart} onChange={c => propsRef.current.onChart?.(c)} />
             <label className="sb-field">Colour by
               <select value={mode} onChange={e => setMode(e.target.value as SunColourMode)}>
                 <option value="tag">Tag</option>

@@ -411,6 +411,18 @@ button, a {
 .jx-seg-option:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .jx-seg-option:disabled { opacity: .45; cursor: not-allowed; }
 
+/* ── Tabs: put on the `role="tablist"`; `jx-tabs-bar` when other controls share its line ── */
+.jx-tabs { display: flex; flex-wrap: wrap; gap: 0 18px; border-bottom: 1px solid var(--rule); }
+.jx-tabs > [role="tab"] {
+  margin-bottom: -1px; padding: 4px 0 7px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--ink-secondary);
+  font-family: var(--font-body); font-size: 0.8125rem; line-height: 20px; cursor: pointer; white-space: nowrap;
+}
+.jx-tabs > [role="tab"]:hover { color: var(--ink-primary); }
+.jx-tabs > [role="tab"][aria-selected="true"] { border-bottom-color: var(--accent); color: var(--ink-primary); font-weight: 600; }
+.jx-tabs-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 12px; min-height: 36px; border-bottom: 1px solid var(--rule); }
+.jx-tabs-bar > .jx-tabs { border-bottom: 0; margin-right: auto; }
+.jx-tabs-bar > :not(.jx-tabs) { margin-bottom: 4px; }
+
 /* ── Notice (design/primitives/Notice) ─────────────────────────────── */
 .jx-notice {
   display: flex; align-items: center; gap: var(--space-3); padding: 8px 12px; border-radius: var(--radius-sm);

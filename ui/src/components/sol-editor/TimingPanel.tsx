@@ -3,7 +3,7 @@ import type { SolModelRow } from '../../api/client'
 import {
   formatSolDuration, freeParamName, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
-import { btn, btnOff } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { compactDuration } from '../stream/streamDraw'
 import { applyChanges } from './menuShared'
 import type { RemainingScan } from './useRemaining'
@@ -150,10 +150,10 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', sc
       )}
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button type="button" style={btn} onClick={onCancel}>Cancel</button>
-        <button type="button" style={btnOff(error !== null || !edit || isRefusal(edit))}
+        <Button type="button" size="sm" onClick={onCancel}>Cancel</Button>
+        <Button type="button" size="sm" variant="primary"
           disabled={error !== null || !edit || isRefusal(edit)}
-          onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</button>
+          onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</Button>
       </div>
     </div>
   )

@@ -77,7 +77,7 @@ describe('SessionPanel', () => {
     const { container } = show([example()])
     fireEvent.change(range(), { target: { value: '2000' } })
     const line = container.querySelector('line[data-testid="recorded-line"]')!
-    const width = Number(container.querySelector('svg')!.getAttribute('viewBox')!.split(' ')[2])
+    const width = Number(line.closest('svg')!.getAttribute('viewBox')!.split(' ')[2])
     expect(Number(line.getAttribute('x1')) / width).toBeCloseTo(62000 / 63000, 2)
     expect(screen.getByText('00:02 / 00:03')).toBeTruthy()
   })

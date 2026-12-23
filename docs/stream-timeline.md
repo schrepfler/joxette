@@ -572,7 +572,7 @@ Opened edges are per session, not in the URL, and fold again on a new query obje
 
 **Marks, header row and field columns.** A `Bars | Markers` control (`role="group"` "Marks", Examples and Barcode,
 default Markers, URL `marks=bars`) picks how segments are drawn. **Markers:** a tag gets a 2 px line in its colour
-across its chips (one unbroken line for a multi-event tag) with its label in small bold text above the line's start;
+across its chips (one unbroken line for a multi-event tag) with its label in a tab of the same colour standing on the line's start;
 prefix, suffix and unnamed gaps get a faint 1 px hairline and no label. Only the first tag of a run gets a label tab:
 a tagged segment that follows one with the same tag joins its line with no tab; a different tag starts its own tab,
 and other segments stay 2 px apart. Barcode draws no labels. **Bars** is the full-height labelled bar drawing. Either

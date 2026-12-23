@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { solRecipesApi, type SolRecipe } from '../../api/client'
 import { isProblem, problemText } from '../../api/problem'
 import { ModalDialog } from '../ModalDialog'
-import { btn, btnCompact } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { SHARED_NOTE } from './SaveRecipeDialog'
 
 type Change = { recipe: SolRecipe } & ({ type: 'rename'; name: string } | { type: 'delete' })
@@ -68,8 +68,8 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
     const active = open?.recipe.id === r.id ? open : null
     const describedBy = active?.type === 'delete' ? questionId : undefined
     const cancelButton = active && (
-      <button type="button" style={btnCompact} data-focus="cancel" aria-describedby={describedBy} disabled={change.isPending}
-        onClick={() => cancel(active)}>Cancel</button>
+      <Button type="button" size="sm" data-focus="cancel" aria-describedby={describedBy} disabled={change.isPending}
+        onClick={() => cancel(active)}>Cancel</Button>
     )
     if (active?.type === 'rename') {
       return (
@@ -77,7 +77,7 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
           <input className="jx-input-box" aria-label="New name" data-focus="name" value={active.name} style={{ flex: 1 }}
             onChange={(e) => setOpen({ ...active, name: e.target.value })} />
           {cancelButton}
-          <button type="submit" style={btnCompact} disabled={active.name.trim() === '' || change.isPending}>Save</button>
+          <Button type="submit" size="sm" variant="primary" disabled={active.name.trim() === '' || change.isPending}>Save</Button>
         </form>
       )
     }
@@ -88,18 +88,18 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
             {/* in the name's place: the question names the recipe */}
             <span id={questionId} style={{ flex: 1, overflowWrap: 'anywhere' }}>{`Delete "${r.name}"? This can't be undone.`}</span>
             {cancelButton}
-            <button type="button" style={btnCompact} aria-describedby={describedBy} disabled={change.isPending}
-              onClick={() => change.mutate(active)}>Delete</button>
+            <Button type="button" size="sm" variant="danger" aria-describedby={describedBy} disabled={change.isPending}
+              onClick={() => change.mutate(active)}>Delete</Button>
           </>
         ) : (
           <>
             <span data-name style={{ flex: 1, overflowWrap: 'anywhere' }}>{r.name}</span>
-            <button type="button" style={btnCompact} data-focus={`rename-${r.id}`} aria-label={`Rename ${r.name}`}
+            <Button type="button" size="sm" variant="ghost" data-focus={`rename-${r.id}`} aria-label={`Rename ${r.name}`}
               disabled={change.isPending}
-              onClick={() => start({ type: 'rename', recipe: r, name: r.name })}>Rename</button>
-            <button type="button" style={btnCompact} data-focus={`delete-${r.id}`} aria-label={`Delete ${r.name}`}
+              onClick={() => start({ type: 'rename', recipe: r, name: r.name })}>Rename</Button>
+            <Button type="button" size="sm" variant="ghost" data-focus={`delete-${r.id}`} aria-label={`Delete ${r.name}`}
               disabled={change.isPending}
-              onClick={() => start({ type: 'delete', recipe: r })}>Delete</button>
+              onClick={() => start({ type: 'delete', recipe: r })}>Delete</Button>
           </>
         )}
       </div>
@@ -123,7 +123,7 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
         )}
         <p style={{ margin: 0, fontSize: 12, color: 'var(--ink-secondary)' }}>{SHARED_NOTE}</p>
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-          <button type="button" style={btn} data-focus="close" onClick={onClose}>Close</button>
+          <Button type="button" size="sm" data-focus="close" onClick={onClose}>Close</Button>
         </div>
       </div>
     </ModalDialog>

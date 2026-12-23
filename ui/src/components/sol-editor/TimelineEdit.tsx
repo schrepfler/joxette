@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { SolModelRow, SolSequenceExample } from '../../api/client'
 import { ModalDialog } from '../ModalDialog'
-import { btn, btnCompact, btnOff } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { elementRefFor } from './elementMenus'
 import { findStep, stepKey } from './followStep'
 import { isStale, NO_POSITION_REASON, previewOf, STALE_REASON, type MenuContext } from './menuShared'
@@ -68,13 +68,13 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
     const edit = blocked !== null ? { refused: blocked } : make()
     const why = isRefusal(edit) ? edit.refused : undefined
     return (
-      <button key={label} type="button" style={{ ...btnOff(why !== undefined), padding: '4px 8px' }} aria-disabled={why !== undefined ? true : undefined}
+      <Button key={label} type="button" size="sm" aria-disabled={why !== undefined ? true : undefined}
         title={why ?? previewOf(ctx.query, edit as SolEdit)}
         onClick={() => {
           if (isRefusal(edit)) return
           if (again !== undefined) setAsking({ edit, count: again })
           else onEdit(edit)
-        }}>{label}</button>
+        }}>{label}</Button>
     )
   }
 
@@ -92,12 +92,12 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
               onChange={(e) => setLimit(e.target.value)} />
             {button('Remove events', () => removeSteps(ctx.query, steps))}
             {button('Repeat…', () => repeatSteps(ctx.query, steps, lastThere), count)}
-            <button type="button" style={btnCompact} disabled={blocked !== null} title={blocked ?? undefined}
+            <Button type="button" size="sm" disabled={blocked !== null} title={blocked ?? undefined}
               onClick={() => setClip({
                 label: labels.join(', '), count,
                 steps: steps.map((s) => (typeof s === 'string' ? s : { key: stepKey(ctx.query, s)! })),
-              })}>Copy</button>
-            <button type="button" style={btnCompact} onClick={onClear}>Clear selection</button>
+              })}>Copy</Button>
+            <Button type="button" size="sm" variant="ghost" onClick={onClear}>Clear selection</Button>
           </div>
         )}
       {clip && (
@@ -107,7 +107,7 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
           {button('Paste after…', () => paste('after', false), clip.count)}
           {button('Move before', () => paste('before', true))}
           {button('Move after', () => paste('after', true))}
-          <button type="button" style={btnCompact} onClick={() => setClip(null)}>Forget</button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setClip(null)}>Forget</Button>
         </div>
       )}
       {lines.length > 0 && (
@@ -117,11 +117,11 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
             {lines.map((l) => (
               <li key={l.from} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <code style={{ fontFamily: 'var(--font-mono)', fontSize: 12, flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{l.text}</code>
-                <button type="button" style={btnCompact} aria-label={`Remove ${l.text}`} onClick={() => onEdit(removeLine(ctx.query, l))}>Remove</button>
+                <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${l.text}`} onClick={() => onEdit(removeLine(ctx.query, l))}>Remove</Button>
               </li>
             ))}
           </ul>
-          <button type="button" style={{ ...btnCompact, marginTop: 4 }} onClick={onUndo}>Undo the last change</button>
+          <Button type="button" style={{ marginTop: 4 }} size="sm" variant="ghost" onClick={onUndo}>Undo the last change</Button>
         </details>
       )}
       {asking && (
@@ -132,8 +132,8 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
           </p>
           <pre style={{ fontFamily: 'var(--font-mono)', fontSize: 12, whiteSpace: 'pre-wrap' }}>{previewOf(ctx.query, asking.edit)}</pre>
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button type="button" style={btn} onClick={() => setAsking(null)}>Cancel</button>
-            <button type="button" style={btn} onClick={() => { onEdit(asking.edit); setAsking(null) }}>Send again</button>
+            <Button type="button" size="sm" onClick={() => setAsking(null)}>Cancel</Button>
+            <Button type="button" size="sm" variant="primary" onClick={() => { onEdit(asking.edit); setAsking(null) }}>Send again</Button>
           </div>
         </ModalDialog>
       )}

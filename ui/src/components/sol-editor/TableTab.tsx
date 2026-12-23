@@ -1,7 +1,7 @@
 // The Table tab: the group and measure pickers (in the tab bar) and the table with its status line (in the panel).
 import { useCallback, useLayoutEffect, useRef } from 'react'
 import type { SolGroupsResult } from '../../api/client'
-import { btnCompact } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { GroupTable } from './GroupTable'
 import { MATCHED_GROUP, numberText } from './groupRows'
 import { GROUPS_STEP, type SolGroupsState } from './useSolGroups'
@@ -115,11 +115,11 @@ export function GroupsPanel({ groups, textIsNewer, emptyText }: GroupsPanelProps
         </div>
         {result?.other && <span>{SORT_NOTE}</span>}
         {action && (
-          <button ref={buttonRef} type="button" aria-disabled={loading ? true : undefined}
+          <Button ref={buttonRef} type="button" aria-disabled={loading ? true : undefined}
             onClick={() => { if (!loading) (action === 'retry' ? retry : scanMore)() }}
-            style={{ ...btnCompact, marginLeft: 'auto', ...(loading ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}>
+            style={{ marginLeft: 'auto' }} size="sm">
             {action === 'retry' ? 'Retry' : `Scan ${GROUPS_STEP} more`}
-          </button>
+          </Button>
         )}
       </div>
     </>

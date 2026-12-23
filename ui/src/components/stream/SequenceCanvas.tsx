@@ -12,6 +12,7 @@ import {
   type SeqView, type SequenceLayout, type SplitView, type StepHighlight,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
+import { inkFor } from './sunburstLayout'
 
 export interface SequenceCanvasProps {
   examples: SolSequenceExample[]
@@ -712,9 +713,12 @@ function rowLabel(layout: SequenceLayout, examples: SolSequenceExample[], row: L
   return label
 }
 
+/** Room on either side of a tab's label. */
+const TAB_PAD = 5
+
 /**
  * Markers mode: a tag gets a 2 px line in its colour (joined across the chip gap to the previous bar of the same tag)
- * and, when it starts a run, a small bold label tab above the line's start; anything else a 1 px hairline in the grid
+ * and, when it starts a run, a tab filled with the line's colour, standing on the line's start with the label in it; anything else a 1 px hairline in the grid
  * colour. Barcode: no tabs. The bar's rectangle (its hit area) is unchanged.
  */
 function drawMarker(ctx: CanvasRenderingContext2D, b: LaidBar, x: number, y0: number, m: SeqMetrics, colors: StreamColors,
@@ -730,7 +734,15 @@ function drawMarker(ctx: CanvasRenderingContext2D, b: LaidBar, x: number, y0: nu
   ctx.fillRect(snap(from, dpr), snap(lineY, dpr), snap(x + b.w - from, dpr), 2)
   if (b.tab && m.labels) {
     ctx.font = `bold 9px ${mono}`
-    ctx.fillText(fit(ctx, b.label, Math.max(b.w, 64) - 2), x + 1, y0 + m.barTop + m.barH / 2)
+    const text = fit(ctx, b.label, b.w - 2 * TAB_PAD)
+    const top = snap(y0 + m.barTop, dpr)
+    const line = snap(lineY, dpr)
+    // down over the line, so that no seam shows between the two
+    ctx.beginPath()
+    ctx.roundRect(snap(x, dpr), top, snap(ctx.measureText(text).width + 2 * TAB_PAD, dpr), line + 2 - top, [3, 3, 0, 0])
+    ctx.fill()
+    ctx.fillStyle = inkFor(b.colour.strong, colors.bg)
+    ctx.fillText(text, x + TAB_PAD, (top + line) / 2 + 1)
   }
 }
 

@@ -2,7 +2,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import type { SolHints } from '../../api/client'
 import { eventsOfTag } from '../sol-hints'
-import { btnActive, btnCompact } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { patternEvent, patternLabels, patternTags } from './solEdits'
 
 const TABS = [{ id: 'model', label: 'Model' }, { id: 'events', label: 'Events' }, { id: 'fields', label: 'Fields' }, { id: 'history', label: 'History' }] as const
@@ -53,10 +53,10 @@ export function EditorSideTabs({ children, query, hints, events, history, onClea
   }
   return (
     <div style={{ display: 'grid', gap: 8 }}>
-      <div role="tablist" aria-label="Query help" style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+      <div role="tablist" aria-label="Query help" className="jx-tabs">
         {TABS.map((t, i) => (
           <button key={t.id} id={`${id}-${t.id}`} type="button" role="tab" aria-selected={t.id === tab} aria-controls={`${id}-panel`}
-            tabIndex={t.id === tab ? 0 : -1} style={{ ...btnActive(t.id === tab), padding: '4px 8px' }} onClick={() => setTab(t.id)}
+            tabIndex={t.id === tab ? 0 : -1} onClick={() => setTab(t.id)}
             onKeyDown={(e) => {
               const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null
               if (to === null) return
@@ -118,7 +118,7 @@ export function EditorSideTabs({ children, query, hints, events, history, onClea
                 </li>
               ))}
             </ul>
-            <button type="button" style={{ ...btnCompact, justifySelf: 'start' }} onClick={onClearHistory}>Clear history</button>
+            <Button type="button" style={{ justifySelf: 'start' }} size="sm" variant="ghost" onClick={onClearHistory}>Clear history</Button>
           </>
         ))}
       </div>

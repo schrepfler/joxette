@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { solRecipesApi } from '../../api/client'
 import { isProblem, problemText } from '../../api/problem'
 import { ModalDialog } from '../ModalDialog'
-import { btn, btnOff } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { recipeId, type RecipeDraft } from './recipeDraft'
 
 export const SHARED_NOTE = 'Saved recipes are shared by everyone who uses this installation'
@@ -80,8 +80,8 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
           </p>
         )}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button type="button" style={btn} onClick={onClose}>Cancel</button>
-          <button type="submit" style={btnOff(!ready)} disabled={!ready}>Save</button>
+          <Button type="button" size="sm" onClick={onClose}>Cancel</Button>
+          <Button type="submit" size="sm" variant="primary" disabled={!ready}>Save</Button>
         </div>
       </form>
     </ModalDialog>

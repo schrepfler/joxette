@@ -2,20 +2,20 @@
 import type { ReactNode } from 'react'
 import type { LayoutMode, SeqView, SplitView } from '../stream/sequenceLayout'
 import type { ChipColour, SeqMarks } from './editorUrlState'
-import { btnActive } from './buttonStyles'
+import { Segmented } from '../../design/primitives'
 
 export type ResultTab = 'examples' | 'paths' | 'barcode' | 'table'
 const TABS: { id: ResultTab; label: string }[] = [
   { id: 'examples', label: 'Examples' }, { id: 'paths', label: 'Paths' }, { id: 'barcode', label: 'Barcode' },
   { id: 'table', label: 'Table' },
 ]
-const VIEWS: { id: SeqView; label: string }[] = [{ id: 'replayed', label: 'Replayed' }, { id: 'recorded', label: 'Recorded' }]
-const LAYOUTS: { id: LayoutMode; label: string }[] = [
-  { id: 'full', label: 'Full' }, { id: 'fold', label: 'Fold' }, { id: 'align', label: 'Align' }, { id: 'both', label: 'Fold + align' },
+const VIEWS: { value: SeqView; label: string }[] = [{ value: 'replayed', label: 'Replayed' }, { value: 'recorded', label: 'Recorded' }]
+const LAYOUTS: { value: LayoutMode; label: string }[] = [
+  { value: 'full', label: 'Full' }, { value: 'fold', label: 'Fold' }, { value: 'align', label: 'Align' }, { value: 'both', label: 'Fold + align' },
 ]
-const MARKS: { id: SeqMarks; label: string }[] = [{ id: 'bars', label: 'Bars' }, { id: 'markers', label: 'Markers' }]
-const SPLITS: { id: SplitView; label: string }[] = [{ id: 'off', label: 'Off' }, { id: 'dividers', label: 'Dividers' }, { id: 'rows', label: 'Rows' }]
-const COLOURS: { id: ChipColour; label: string }[] = [{ id: 'tags', label: 'By step' }, { id: 'events', label: 'By event' }]
+const MARKS: { value: SeqMarks; label: string }[] = [{ value: 'bars', label: 'Bars' }, { value: 'markers', label: 'Markers' }]
+const SPLITS: { value: SplitView; label: string }[] = [{ value: 'off', label: 'Off' }, { value: 'dividers', label: 'Dividers' }, { value: 'rows', label: 'Rows' }]
+const COLOURS: { value: ChipColour; label: string }[] = [{ value: 'tags', label: 'By step' }, { value: 'events', label: 'By event' }]
 export const SPLIT_RECORDED = 'Split pieces show in the Replayed view'
 
 const tabId = (t: ResultTab) => `result-tab-${t}`
@@ -50,13 +50,14 @@ export function ResultTabs(props: {
   const KEYS: Record<string, (i: number) => number> = {
     ArrowRight: (i) => i + 1, ArrowLeft: (i) => i - 1, Home: () => 0, End: () => TABS.length - 1,
   }
+  const views = showView && <Segmented label="Sequence view" options={VIEWS} value={view} onChange={onView} />
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0, gap: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-        <div role="tablist" aria-label="Result views" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+      <div className="jx-tabs-bar">
+        <div role="tablist" aria-label="Result views" className="jx-tabs">
           {TABS.map((t, i) => (
             <button key={t.id} type="button" role="tab" id={tabId(t.id)} aria-selected={t.id === tab}
-              aria-controls={PANEL_ID} tabIndex={t.id === tab ? 0 : -1} style={btnActive(t.id === tab)}
+              aria-controls={PANEL_ID} tabIndex={t.id === tab ? 0 : -1}
               // Re-clicking the active tab changes nothing (it keeps the selection and highlight).
               onClick={() => { if (t.id !== tab) onTab(t.id) }}
               onKeyDown={(e) => {
@@ -68,49 +69,21 @@ export function ResultTabs(props: {
         {tools && (
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 12px', marginLeft: 'auto', minWidth: 0 }}>{tools}</div>
         )}
-        {showLayout && (
-          <div role="group" aria-label="Marks" style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
-            {MARKS.map((m) => (
-              <button key={m.id} type="button" aria-pressed={m.id === marks} style={btnActive(m.id === marks)}
-                onClick={() => { if (m.id !== marks) onMarks(m.id) }}>{m.label}</button>
-            ))}
-          </div>
-        )}
-        {showLayout && onColour && (
-          <div role="group" aria-label="Colour" style={{ display: 'flex', gap: 4 }}>
-            {COLOURS.map((c) => (
-              <button key={c.id} type="button" aria-pressed={c.id === colour} style={btnActive(c.id === colour)}
-                onClick={() => { if (c.id !== colour) onColour(c.id) }}>{c.label}</button>
-            ))}
-          </div>
-        )}
-        {showLayout && showSplit && (
-          // Recorded rows don't map onto pieces: the control is disabled there and the rows show as Off.
-          <div role="group" aria-label="Split" title={splitOff ? SPLIT_RECORDED : undefined} style={{ display: 'flex', gap: 4 }}>
-            {SPLITS.map((o) => (
-              <button key={o.id} type="button" aria-pressed={o.id === split} style={btnActive(o.id === split)}
-                disabled={splitOff} title={splitOff ? SPLIT_RECORDED : undefined}
-                onClick={() => { if (o.id !== split) onSplit(o.id) }}>{o.label}</button>
-            ))}
-          </div>
-        )}
-        {showLayout && (
-          <div role="group" aria-label="Row layout" style={{ display: 'flex', gap: 4 }}>
-            {LAYOUTS.map((l) => (
-              <button key={l.id} type="button" aria-pressed={l.id === layout} style={btnActive(l.id === layout)}
-                onClick={() => { if (l.id !== layout) onLayout(l.id) }}>{l.label}</button>
-            ))}
-          </div>
-        )}
-        {showView && (
-          <div role="group" aria-label="Sequence view" style={{ display: 'flex', gap: 4, marginLeft: showLayout ? undefined : 'auto' }}>
-            {VIEWS.map((v) => (
-              <button key={v.id} type="button" aria-pressed={v.id === view} style={btnActive(v.id === view)}
-                onClick={() => onView(v.id)}>{v.label}</button>
-            ))}
-          </div>
-        )}
+        {!showLayout && views}
       </div>
+      {showLayout && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px 12px', flexWrap: 'wrap' }}>
+          <Segmented label="Row layout" options={LAYOUTS} value={layout} onChange={onLayout} />
+          {views}
+          {/* Recorded rows don't map onto pieces: the control is disabled there and the rows show as Off. */}
+          {showSplit && (
+            <Segmented label="Split" options={SPLITS.map((o) => ({ ...o, disabled: splitOff }))} value={split} onChange={onSplit}
+              title={splitOff ? SPLIT_RECORDED : undefined} />
+          )}
+          <Segmented label="Marks" options={MARKS} value={marks} onChange={onMarks} />
+          {onColour && <Segmented label="Colour" options={COLOURS} value={colour} onChange={onColour} />}
+        </div>
+      )}
       <div role="tabpanel" id={PANEL_ID} aria-labelledby={tabId(tab)}
         style={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--rule)' }}>
         {children}

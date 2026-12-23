@@ -290,7 +290,7 @@
 
 /* Sunburst canvas (SunburstCanvas): toolbar, breadcrumb, square stage, legend. */
 .sb-root { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; gap: 6px; }
-.sb-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 0.75rem; color: var(--ink-secondary); }
+.sb-toolbar { display: flex; flex-wrap: wrap; gap: 12px; padding: 6px 8px 0; align-items: center; font-size: 0.75rem; color: var(--ink-secondary); }
 .sb-field { display: inline-flex; gap: 6px; align-items: center; }
 .sb-breadcrumb { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 22px; font-family: var(--font-mono);
   font-size: 0.75rem; color: var(--ink-secondary); }
@@ -299,7 +299,6 @@
 .sb-stage { position: relative; display: flex; flex: 1; min-height: 0; align-items: center; justify-content: center; overflow: hidden; }
 /* In flow (not .sv-canvas's absolute inset), so the stage's flex centring places it. */
 .sb-canvas { cursor: default; position: relative; inset: auto; flex: none; }
-.sb-charts { display: inline-flex; gap: 4px; }
 /* The paths tree fills the stage's height and scrolls sideways when its columns need more than the width. */
 .sb-tree-scroll { max-width: 100%; max-height: 100%; overflow-x: auto; overflow-y: hidden; }
 .sb-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.75rem; color: var(--ink-secondary); }

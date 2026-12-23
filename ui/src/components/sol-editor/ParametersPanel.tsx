@@ -2,7 +2,7 @@ import { useId, useMemo, useRef } from 'react'
 import type { SolHints } from '../../api/client'
 import { paramHint, usableHints, type ParamHint } from '../sol-hints'
 import { StreamCombobox } from '../stream/StreamCombobox'
-import { btn } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { solString } from './solEdits'
 import { parseParam, type ParamDrafts, type SolParam } from './solParams'
 
@@ -107,9 +107,9 @@ export function ParametersPanel({ params, drafts, onDrafts, changed, invalid, on
       <div id={`${id}-title`} style={{ fontSize: 13, fontWeight: 600 }}>Parameters</div>
       <ParameterInputs params={params} drafts={drafts} onDrafts={onDrafts} query={query} hints={hints} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-        <button type="button" style={btn} disabled={!changed || invalid || setDefaultsBlocked !== null}
-          title={changed && !invalid ? setDefaultsBlocked ?? undefined : undefined} onClick={act(onSetDefaults)}>Set as default</button>
-        <button type="button" style={btn} disabled={!changed && !invalid} onClick={act(() => onDrafts({}))}>Reset</button>
+        <Button type="button" size="sm" disabled={!changed || invalid || setDefaultsBlocked !== null}
+          title={changed && !invalid ? setDefaultsBlocked ?? undefined : undefined} onClick={act(onSetDefaults)}>Set as default</Button>
+        <Button type="button" size="sm" disabled={!changed && !invalid} onClick={act(() => onDrafts({}))}>Reset</Button>
         {/* Always there, so a screen reader hears it appear. */}
         <span role="status" style={secondary}>{invalid ? NOT_CURRENT : ''}</span>
       </div>

@@ -6,7 +6,8 @@ import type { SolTagColor } from '../sol-colors'
 import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type WarpBand } from './scrubber'
-import { btn } from './buttonStyles'
+import { Pause, Play } from 'lucide-react'
+import { Button } from '../../design/primitives'
 import type { MenuContext } from './menuShared'
 import type { SolEdit } from './solEdits'
 import { TimelineEdit } from './TimelineEdit'
@@ -118,14 +119,14 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed, e
           {examples.map((x, i) => <option key={i} value={String(i)}>{x.entityId}</option>)}
           <option value="merged">{`All ${examples.length}, merged`}</option>
         </select>
-        <button type="button" style={{ ...btn, minWidth: 72 }} aria-label={playing ? 'Pause preview' : 'Play preview'}
+        <Button type="button" style={{ minWidth: 80 }} size="sm" leading={playing ? <Pause size={14} aria-hidden /> : <Play size={14} aria-hidden />} aria-label={playing ? 'Pause preview' : 'Play preview'}
           disabled={nothing} title={nothing ? NOTHING_TO_PLAY : undefined}
           onClick={() => {
             if (playing) { setPlaying(false); return }
             head.current = at >= total ? 0 : at
             setPlayhead(head.current)
             setPlaying(true)
-          }}>{playing ? 'Pause' : 'Play'}</button>
+          }}>{playing ? 'Pause' : 'Play'}</Button>
         <span style={{ ...hint, fontFamily: 'var(--font-mono)', fontVariantNumeric: 'tabular-nums' }}>
           {`${clock(at)} / ${clock(total)}`}
         </span>

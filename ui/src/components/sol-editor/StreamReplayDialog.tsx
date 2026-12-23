@@ -7,7 +7,7 @@ import {
 import { ModalDialog } from '../ModalDialog'
 import { compactDuration } from '../stream/streamDraw'
 import { SPEEDS } from './PreviewFooter'
-import { btn } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { sentAgain } from './stepEdits'
 import { ParameterInputs } from './ParametersPanel'
 import { changedValues, draftsOf, paramProblem, type ParamDrafts, type ParamValue } from './solParams'
@@ -234,10 +234,10 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initial
         {failure && <p role="alert" style={{ margin: 0, fontSize: 13, color: 'var(--signal-error-ink)' }}>{failure}</p>}
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-          <button type="button" style={btn} onClick={onClose}>Close</button>
+          <Button type="button" size="sm" onClick={onClose}>Close</Button>
           {running
-            ? <button type="button" style={btn} onClick={stop}>Stop</button>
-            : <button type="button" style={btn} disabled={startReason !== null} title={startReason ?? undefined} onClick={start}>Start</button>}
+            ? <Button type="button" size="sm" onClick={stop}>Stop</Button>
+            : <Button type="button" size="sm" variant="primary" disabled={startReason !== null} title={startReason ?? undefined} onClick={start}>Start</Button>}
         </div>
       </div>
     </ModalDialog>

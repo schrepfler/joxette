@@ -6,7 +6,9 @@ import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NO_POSITION_REASON, STALE_REASON, elementRefFor, isStale, type MenuContext } from './elementMenus'
 import { isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope } from './solEdits'
-import { btnCompact } from './buttonStyles'
+import type { ReactNode } from 'react'
+import { Scissors, Timer } from 'lucide-react'
+import { Button } from '../../design/primitives'
 import { modelChain } from './modelChain'
 
 export interface SequenceModelPanelProps {
@@ -59,20 +61,20 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
     const cut = target !== null && !reason ? timingEdit(ctx.query, target, 'this', { kind: 'cut' }) : null
     const cutReason = reason ?? (cut && isRefusal(cut) ? cut.refused : undefined)
     // Disabled buttons stay focusable (aria-disabled) and point at their reason, so keyboard and screen-reader users get it.
-    const action = (label: string, text: string, why: string | undefined, onClick: () => void) => {
+    const action = (label: string, text: ReactNode, why: string | undefined, onClick: () => void) => {
       const whyId = `${uid}-${i}-${label}`
       return <>
-        <button type="button" style={{ ...btnCompact, opacity: why ? 0.55 : 1, cursor: why ? 'not-allowed' : 'pointer' }}
+        <Button type="button" variant="ghost" style={{ padding: '4px 6px' }} size="sm"
           aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
           aria-describedby={why !== undefined ? whyId : undefined} title={why}
-          onClick={() => { if (why === undefined) onClick() }}>{text}</button>
+          onClick={() => { if (why === undefined) onClick() }}>{text}</Button>
         {why !== undefined && <span id={whyId} className="sv-visually-hidden">{why}</span>}
       </>
     }
     return (
       <span style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-        {action('Cut', '✂', cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
-        {action('Cap…', '⏱', reason, () => target && onTiming(target, 'this', 'cap'))}
+        {action('Cut', <Scissors size={14} aria-hidden />, cutReason, () => { if (cut && !isRefusal(cut)) onEdit(cut) })}
+        {action('Cap…', <Timer size={14} aria-hidden />, reason, () => target && onTiming(target, 'this', 'cap'))}
         {action('Scale…', 'Scale…', reason, () => target && onTiming(target, 'this', 'scale'))}
         {row.kind === 'tag' && target !== null && typeof target !== 'string'
           && action('From here on…', 'From here on…', reason, () => onTiming(target, 'from-here'))}

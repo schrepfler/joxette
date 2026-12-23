@@ -46,7 +46,8 @@ import { usePinned } from './usePinned'
 import { useSolGroups } from './useSolGroups'
 import { useStreamPreview } from './useStreamPreview'
 import { applyEditorSearch, parseEditorSearch, useEditorUrlState, MAX_PINS, type ChipColour, type SeqMarks } from './editorUrlState'
-import { btn, btnCompact } from './buttonStyles'
+import { Play } from 'lucide-react'
+import { Button } from '../../design/primitives'
 
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
 export const ID_HINT = 'Start with a letter; use lowercase letters, digits, _ -'
@@ -862,10 +863,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
         <span style={{ ...hint, alignSelf: 'center' }}>{entityType}</span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           {unsaved && <span data-testid="unsaved" style={hint}>{UNSAVED}</span>}
-          <button type="button" style={btn} disabled={saveReason !== null} title={saveReason ?? undefined}
-            onClick={() => { setUntouched(false); save.mutate() }}>Save</button>
-          <button type="button" style={btn} disabled={replayBlocked} aria-describedby={replayBlocked ? 'stream-replay-hint' : undefined}
-            onClick={() => setReplay({})}>Replay to topic</button>
+          <Button type="button" size="sm" variant="primary" disabled={saveReason !== null} title={saveReason ?? undefined}
+            onClick={() => { setUntouched(false); save.mutate() }}>Save</Button>
+          <Button type="button" size="sm" leading={<Play size={14} aria-hidden />} disabled={replayBlocked} aria-describedby={replayBlocked ? 'stream-replay-hint' : undefined}
+            onClick={() => setReplay({})}>Replay to topic</Button>
           {replayBlocked && <span id="stream-replay-hint" style={hint}>{SAVE_TO_REPLAY}</span>}
         </div>
       </div>
@@ -893,10 +894,10 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 )}
               </div>}
           {draft && saveable?.text === query && (
-            <button type="button" style={{ ...btn, alignSelf: 'flex-start' }} onClick={(e) => {
+            <Button type="button" style={{ alignSelf: 'flex-start' }} size="sm" onClick={(e) => {
               returnTo.current = { node: e.currentTarget }
               setSaving(draft)
-            }}>Save as recipe…</button>
+            }}>Save as recipe…</Button>
           )}
           <ParametersPanel params={params} drafts={drafts} onDrafts={setDrafts}
             changed={Object.keys(values).length > 0} invalid={invalid} onSetDefaults={setDefaults}
@@ -991,18 +992,18 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             {showsRows && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
                 {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
-                <button type="button" style={btnCompact} onClick={() => setPathFilter(null)}>Show all</button>
+                <Button type="button" size="sm" onClick={() => setPathFilter(null)}>Show all</Button>
               </div>
             )}
             {showsRows && runEls && runEls.length > 1 && (
               <div role="status" data-testid="event-run" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)', display: 'flex', gap: 8, alignItems: 'center' }}>
                 {`${runEls.length} events selected`}
-                <button type="button" style={btnCompact} onClick={(e) => {
+                <Button type="button" size="sm" onClick={(e) => {
                   returnTo.current = { el: runEls[0] }
                   afterMenu.current = null
                   setMenu({ el: runEls[0], anchor: e.currentTarget.getBoundingClientRect() })
-                }}>Use these events…</button>
-                <button type="button" style={btnCompact} onClick={() => setRunAt(null)}>Clear</button>
+                }}>Use these events…</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setRunAt(null)}>Clear</Button>
               </div>
             )}
             {showsRows && (
@@ -1052,12 +1053,12 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             <p role="alert" style={{ ...hint, color: 'var(--signal-error-ink)' }}>{renameEdit.refused}</p>
           )}
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
-            <button type="button" style={btn} onClick={() => setRename(null)}>Cancel</button>
-            <button type="button" style={btn} disabled={!renameEdit || isRefusal(renameEdit)}
+            <Button type="button" size="sm" onClick={() => setRename(null)}>Cancel</Button>
+            <Button type="button" size="sm" variant="primary" disabled={!renameEdit || isRefusal(renameEdit)}
               onClick={() => {
                 if (renameEdit && !isRefusal(renameEdit) && renameEdit.changes.length > 0) editorRef.current?.apply(renameEdit.changes)
                 setRename(null)
-              }}>Rename</button>
+              }}>Rename</Button>
           </div>
         </ModalDialog>
       )}

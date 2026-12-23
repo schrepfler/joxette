@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { SolHints, SolRecipe } from '../../api/client'
 import { fieldNames, fieldValues, mayBeNumber, valueText } from '../sol-hints'
-import { btn, btnOff } from './buttonStyles'
+import { Button } from '../../design/primitives'
 import { stepKey } from './followStep'
 import { numberText } from './groupRows'
 import { applyChanges, STALE_REASON, type RecipeClick } from './menuShared'
@@ -218,9 +218,9 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
         style={{ color: wrong !== null && !edited ? 'var(--ink-secondary)' : 'var(--signal-error-ink)', fontSize: 12 }}>{problem}</div>
       <div role="status" data-testid="recipe-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{effectText(counted)}</div>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <button type="button" style={btn} onClick={onCancel}>Cancel</button>
-        <button type="button" style={btnOff(!ready)} disabled={!ready} aria-describedby={problem !== null ? `${id}-problem` : undefined}
-          onClick={add}>Add</button>
+        <Button type="button" size="sm" onClick={onCancel}>Cancel</Button>
+        <Button type="button" size="sm" variant="primary" disabled={!ready} aria-describedby={problem !== null ? `${id}-problem` : undefined}
+          onClick={add}>Add</Button>
       </div>
     </form>
   )

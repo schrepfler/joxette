@@ -1,5 +1,6 @@
 import type { SolBatchResult } from '../../api/client'
-import { btn, btnCompact } from './buttonStyles'
+import { Shuffle } from 'lucide-react'
+import { Button } from '../../design/primitives'
 import { compactDuration } from '../stream/streamDraw'
 
 export const SPEEDS = [0.5, 1, 2, 5, 10]
@@ -50,18 +51,18 @@ export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
       {!speedOnly && result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed, pieces)}</span>}
       {!speedOnly && result && onKeepScanning && !atEnd && (
-        <button type="button" style={{ ...btn, ...btnCompact }} onClick={onKeepScanning}>Keep scanning</button>
+        <Button type="button" size="sm" onClick={onKeepScanning}>Keep scanning</Button>
       )}
       {!speedOnly && onRetry && (
         <span role="status" data-testid="preview-more-error" style={{ color: 'var(--signal-error-ink)' }}>
           {`Couldn't load more${moreError ? `: ${moreError}` : ''} `}
-          <button type="button" style={{ ...btn, ...btnCompact }} onClick={onRetry}>Retry</button>
+          <Button type="button" size="sm" onClick={onRetry}>Retry</Button>
         </span>
       )}
       {onShuffle && (
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
-          <button type="button" style={btnCompact} title="Look at other entities first" onClick={() => onShuffle(true)}>Shuffle</button>
-          {shuffled && <button type="button" style={btnCompact} title="Back to the order by id" onClick={() => onShuffle(false)}>In order</button>}
+          <Button type="button" size="sm" leading={<Shuffle size={14} aria-hidden />} title="Look at other entities first" onClick={() => onShuffle(true)}>Shuffle</Button>
+          {shuffled && <Button type="button" size="sm" variant="ghost" title="Back to the order by id" onClick={() => onShuffle(false)}>In order</Button>}
         </span>
       )}
       {!speedOnly && (

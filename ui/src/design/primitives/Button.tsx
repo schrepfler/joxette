@@ -45,7 +45,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     lineHeight: 1.2,
     borderRadius: 'var(--radius-sm)',
     border: '1px solid transparent',
-    cursor: 'pointer',
+    whiteSpace: 'nowrap',
     transition:
       'background-color var(--duration-quick) var(--ease-out-soft),' +
       ' border-color var(--duration-quick) var(--ease-out-soft),' +
@@ -97,23 +97,24 @@ if (typeof document !== 'undefined' && !document.getElementById('jx-button-style
   const el = document.createElement('style')
   el.id = 'jx-button-style'
   el.textContent = `
-.jx-button:hover:not(:disabled) { transform: translateY(-0.5px); }
-.jx-button:active:not(:disabled) { transform: translateY(0.5px); }
-.jx-button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.jx-button { cursor: pointer; }
+.jx-button:hover:not(:disabled, [aria-disabled="true"]) { transform: translateY(-0.5px); }
+.jx-button:active:not(:disabled, [aria-disabled="true"]) { transform: translateY(0.5px); }
+.jx-button:disabled, .jx-button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; transform: none; }
 
-.jx-button[data-variant="primary"]:hover:not(:disabled) {
+.jx-button[data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--accent-muted);
   border-color: var(--accent-muted);
 }
-.jx-button[data-variant="secondary"]:hover:not(:disabled) {
+.jx-button[data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--ink-wash);
   border-color: var(--ink-primary);
 }
-.jx-button[data-variant="ghost"]:hover:not(:disabled) {
+.jx-button[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--ink-wash);
   color: var(--ink-primary);
 }
-.jx-button[data-variant="danger"]:hover:not(:disabled) {
+.jx-button[data-variant="danger"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: color-mix(in oklab, var(--signal-error) 10%, transparent);
   border-color: var(--signal-error);
   color: var(--signal-error);
