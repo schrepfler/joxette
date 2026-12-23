@@ -44,7 +44,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     letterSpacing: '0.005em',
     lineHeight: 1.2,
     borderRadius: 'var(--radius-sm)',
-    border: '1px solid transparent',
+    borderWidth: 1,
+    borderStyle: 'solid',
     whiteSpace: 'nowrap',
     transition:
       'background-color var(--duration-quick) var(--ease-out-soft),' +
@@ -53,36 +54,13 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       ' transform var(--duration-quick) var(--ease-out-soft)',
   } as const
 
-  const variants: Record<Variant, React.CSSProperties> = {
-    primary: {
-      background: 'var(--accent)',
-      color: 'var(--accent-ink)',
-      borderColor: 'var(--accent)',
-    },
-    secondary: {
-      background: 'transparent',
-      color: 'var(--ink-primary)',
-      borderColor: 'var(--rule-strong)',
-    },
-    ghost: {
-      background: 'transparent',
-      color: 'var(--ink-secondary)',
-      borderColor: 'transparent',
-    },
-    danger: {
-      background: 'transparent',
-      color: 'var(--signal-error)',
-      borderColor: 'color-mix(in oklab, var(--signal-error) 45%, transparent)',
-    },
-  }
-
   return (
     <button
       ref={ref}
       {...rest}
       data-variant={variant}
       className={['jx-button', className].filter(Boolean).join(' ')}
-      style={{ ...base, ...variants[variant], ...style }}
+      style={{ ...base, ...style }}
     >
       {leading}
       {children}
@@ -91,13 +69,20 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   )
 })
 
-// Attach the hover/active styles via a stylesheet in head — keeps the
+// Colours and hover/active styles live in a stylesheet in head, not inline: an
+// inline colour would beat its :hover rule. Keeps the
 // primitive self-contained without requiring a global stylesheet edit.
 if (typeof document !== 'undefined' && !document.getElementById('jx-button-style')) {
   const el = document.createElement('style')
   el.id = 'jx-button-style'
   el.textContent = `
 .jx-button { cursor: pointer; }
+.jx-button[data-variant="primary"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.jx-button[data-variant="secondary"] { background: transparent; color: var(--ink-primary); border-color: var(--rule-strong); }
+.jx-button[data-variant="ghost"] { background: transparent; color: var(--ink-secondary); border-color: transparent; }
+.jx-button[data-variant="danger"] {
+  background: transparent; color: var(--signal-error); border-color: color-mix(in oklab, var(--signal-error) 45%, transparent);
+}
 .jx-button:hover:not(:disabled, [aria-disabled="true"]) { transform: translateY(-0.5px); }
 .jx-button:active:not(:disabled, [aria-disabled="true"]) { transform: translateY(0.5px); }
 .jx-button:disabled, .jx-button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; transform: none; }

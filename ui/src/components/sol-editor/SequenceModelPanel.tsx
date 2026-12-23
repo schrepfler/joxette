@@ -64,7 +64,7 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
     const action = (label: string, text: ReactNode, why: string | undefined, onClick: () => void) => {
       const whyId = `${uid}-${i}-${label}`
       return <>
-        <Button type="button" variant="ghost" style={{ padding: '4px 6px' }} size="sm"
+        <Button type="button" style={{ padding: '4px 7px' }} size="sm"
           aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
           aria-describedby={why !== undefined ? whyId : undefined} title={why}
           onClick={() => { if (why === undefined) onClick() }}>{text}</Button>
