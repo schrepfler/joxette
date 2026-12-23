@@ -41,6 +41,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -279,7 +280,7 @@ public class SolMatchService {
             String afterId = after;
             SequencePage page = pageCache.page(
                     new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(),
-                            afterId),
+                            afterId, options.sample()),
                     () -> sequenceLoader.loadPage(entityType, options, plan, afterId, PAGE_SIZE));
             SolScanPartial partial = SolScanPartial.scan(upTo(page.sequences(), maxSequences - total), ops, speed, 0);
             partials.add(partial);
@@ -318,6 +319,32 @@ public class SolMatchService {
                 SolParam.of(program), null, null);
     }
 
+    /** Most entities one {@link #entityExamples} request takes. */
+    static final int MAX_ENTITY_EXAMPLES = 20;
+
+    /**
+     * The given entities as examples, matched or not, in the order asked for; those without events in the window are
+     * left out. Totals, model and sunburst are over these entities only, and nothing is scanned or cached.
+     */
+    public SolBatchResult entityExamples(String entityType, SolProgram program, Map<String, ?> params,
+                                         LoadOptions options, double speed, List<String> entityIds) {
+        if (entityIds.size() > MAX_ENTITY_EXAMPLES) {
+            throw ValidationException.field("entityIds", "must have at most " + MAX_ENTITY_EXAMPLES + " ids");
+        }
+        List<SolOperation> ops = program.bind(params == null ? Map.of() : params);
+        SolFieldPlan full = SolFieldPlan.forReplay(SolFieldRefs.of(ops), indexFields.fieldsByTopic(entityType));
+        List<LoadedSequence> loaded = sequenceLoader.loadEntities(entityType, entityIds, options, full).stream()
+                .filter(s -> !s.records().isEmpty()).toList();
+        SolScanPartial.Merged merged = SolScanPartial.merge(List.of(SolScanPartial.scan(loaded, ops, speed, 0)));
+        SolSunburst.Builder sunburst = merged.sunburst();
+        SolSunburst.Trees trees = sunburst.build();
+        List<SolSequenceExample> examples = loaded.stream()
+                .map(s -> fullExample(s, ops, merged.pattern(), speed, sunburst)).toList();
+        return new SolBatchResult(merged.total(), merged.matched(), merged.model(), examples, merged.originalMs(),
+                merged.replayedMs(), merged.matchOperation(), merged.next(), trees, loaded.size(),
+                SolParam.of(program), null, null);
+    }
+
     /** Pages one page-mode request scans at most while they hold no row. */
     static final int MAX_PAGES_PER_REQUEST = 10;
 
@@ -344,7 +371,7 @@ public class SolMatchService {
             throw ValidationException.field("speed", "must be greater than 0");
         }
         String windowFingerprint = PreviewCursor.fingerprint(entityType, options.from(), options.to(),
-                options.messageTypes());
+                options.messageTypes(), options.sample());
         String start = cursor == null ? null : PreviewCursor.decode(cursor, windowFingerprint).lastEntityId();
         List<SolOperation> ops = program.bind(params == null ? Map.of() : params);
         SolFieldRefs.Refs refs = SolFieldRefs.of(ops);
@@ -532,7 +559,8 @@ public class SolMatchService {
         }
 
         private PageKey key(String after) {
-            return new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(), after);
+            return new PageKey(entityType, options.from(), options.to(), options.messageTypes(), plan.key(), after,
+                    options.sample());
         }
 
         private SequencePage load(PageKey key) {
@@ -565,14 +593,15 @@ public class SolMatchService {
          * so no entity is counted twice. They carry no units: the preview needs none, and a deep cursor covers many pages.
          */
         List<SolScanPartial> upTo(String until) {
+            Comparator<String> order = options.pageOrder();
             List<SolScanPartial> out = new ArrayList<>();
             String after = null;
             while (true) {
                 Scanned s = page(after);
                 if (s.link().lastEntityId() == null) return out;
-                if (compareIds(s.link().lastEntityId(), until) > 0) {
+                if (order.compare(s.link().lastEntityId(), until) > 0) {
                     List<LoadedSequence> head = load(key(after)).sequences().stream()
-                            .filter(q -> compareIds(q.entityId(), until) <= 0).toList();
+                            .filter(q -> order.compare(q.entityId(), until) <= 0).toList();
                     out.add(SolScanPartial.scan(head, ops, speed, 0));
                     return out;
                 }
@@ -581,20 +610,6 @@ public class SolMatchService {
                 after = s.link().lastEntityId();
             }
         }
-    }
-
-    /** Entity ids in the catalog's order: VARCHAR compares by UTF-8 bytes, i.e. by code point. */
-    static int compareIds(String a, String b) {
-        int i = 0;
-        int j = 0;
-        while (i < a.length() && j < b.length()) {
-            int ca = a.codePointAt(i);
-            int cb = b.codePointAt(j);
-            if (ca != cb) return Integer.compare(ca, cb);
-            i += Character.charCount(ca);
-            j += Character.charCount(cb);
-        }
-        return Boolean.compare(i < a.length(), j < b.length());
     }
 
     /** The leading sequences of {@code page} that hold at most {@code limit} non-empty ones. */

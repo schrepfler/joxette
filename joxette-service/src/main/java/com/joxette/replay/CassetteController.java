@@ -2792,7 +2792,15 @@ public class CassetteController {
             String cursor,
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "Page mode: unmatched entities are rows too, after the page's matched ones")
-            Boolean includeUnmatched
+            Boolean includeUnmatched,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Order the scan by a sample of this number instead of by `entity_id`: each number gives " +
+                              "another, repeatable order. A page cursor belongs to its sample")
+            Integer sample,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Only these entities (at most 20), in this order, matched or not, as examples; the " +
+                              "totals cover them alone. The scan and page fields are ignored")
+            List<@jakarta.validation.constraints.NotNull String> entityIds
     ) {}
 
     @Operation(
@@ -2816,7 +2824,8 @@ public class CassetteController {
                       "holds a row (a matched entity, or any with `includeUnmatched`), 10 pages are scanned or the " +
                       "window ends; `examples` are that page's rows, the totals cover every entity from the start " +
                       "through the last scanned page, and `nextCursor` (omitted after the last page) and " +
-                      "`pagesScanned` are added."
+                      "`pagesScanned` are added. `sample` scans in another order; `entityIds` returns those " +
+                      "entities only."
     )
     @ApiResponses({
         @ApiResponse(responseCode = "200", description = "Aggregate SOL match result"),
@@ -2841,8 +2850,12 @@ public class CassetteController {
         int exampleLimit = req.exampleLimit() != null
                 ? Math.min(req.exampleLimit(), 200) : SolMatchService.DEFAULT_EXAMPLE_LIMIT;
         double speed = previewSpeed(req.speed());
-        var options = previewOptions(req.from(), req.to(), req.messageTypes());
+        var options = previewOptions(req.from(), req.to(), req.messageTypes(), req.sample());
         var program = com.sol.parser.SolParser.parseProgram(req.query());
+        if (req.entityIds() != null && !req.entityIds().isEmpty()) {
+            return timelineRequests.run(id, () -> solMatchService.entityExamples(entityType, program, req.params(),
+                    options, speed, req.entityIds()));
+        }
         if (Boolean.TRUE.equals(req.paged())) {
             boolean includeUnmatched = Boolean.TRUE.equals(req.includeUnmatched());
             return timelineRequests.run(id, () -> solMatchService.previewPage(entityType, req.query(), program, req.params(),
@@ -2883,7 +2896,11 @@ public class CassetteController {
             @io.swagger.v3.oas.annotations.media.Schema(
                 description = "Scan pages again that were scanned at least `joxette.sol.preview-cache-max-age` ago " +
                               "(default 60 s) instead of answering from those scans (default false)")
-            Boolean refresh
+            Boolean refresh,
+            @io.swagger.v3.oas.annotations.media.Schema(
+                description = "Order the scan by a sample of this number instead of by `entity_id`: each number gives " +
+                              "another, repeatable order. A page cursor belongs to its sample")
+            Integer sample
     ) {}
 
     @Operation(
@@ -2931,7 +2948,7 @@ public class CassetteController {
         int maxSequences = req.maxSequences() != null
                 ? Math.min(req.maxSequences(), 5_000) : SolMatchService.DEFAULT_MAX_SEQUENCES;
         double speed = previewSpeed(req.speed());
-        var options = previewOptions(req.from(), req.to(), req.messageTypes());
+        var options = previewOptions(req.from(), req.to(), req.messageTypes(), req.sample());
         var program = com.sol.parser.SolParser.parseProgram(req.query());
         return timelineRequests.run(id, () -> solMatchService.groups(entityType, req.query(), program, req.params(),
                 options, speed, maxSequences, req.groupBy(), req.measure(), Boolean.TRUE.equals(req.refresh())));
@@ -2948,9 +2965,9 @@ public class CassetteController {
 
     /** What a SOL preview request loads; an empty type list means every type. */
     private static com.joxette.streams.StreamSequenceLoader.LoadOptions previewOptions(
-            Instant from, Instant to, List<String> messageTypes) {
+            Instant from, Instant to, List<String> messageTypes, Integer sample) {
         return new com.joxette.streams.StreamSequenceLoader.LoadOptions(
-                from, to, messageTypes == null || messageTypes.isEmpty() ? null : messageTypes);
+                from, to, messageTypes == null || messageTypes.isEmpty() ? null : messageTypes, sample);
     }
 
     // =========================================================================

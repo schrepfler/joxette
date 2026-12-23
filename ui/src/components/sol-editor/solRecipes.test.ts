@@ -222,7 +222,7 @@ describe('whyNot', () => {
     ['match a >> b\ncombine n = 1', 'b', tagRecipe, 'A later combine removes this step'],
     ['match a >> b\nmatch c', 'b', tagRecipe, 'A later match removes this step'],
     ['match a >> b\nmatch split c\ncombine n = 1', 'b', tagRecipe, 'A later match split removes this step'],
-    ['match split c\nmatch a >> b', 'b', tagRecipe, 'The pieces of match split have no steps of their own'],
+    ['match split c\nmatch a >> b', 'b', tagRecipe, null],
     ['match split c\ncombine n = 1\nmatch a >> b', 'b', tagRecipe, null],
     ['match a >> b\nfilter MATCHED', 'b', tagRecipe, null],
     ['match a >> (b | c)', '(b | c)', tagRecipe, 'Give this group a name first: A(b | c)'],
@@ -251,7 +251,7 @@ describe('whyNot', () => {
     ['match a\nfilter MATCHED', 'SUFFIX', null],
     ['match a\ncombine n = 1', 'PREFIX', 'A later combine removes this step'],
     ['match b\nmatch split a', 'SUFFIX', 'match split leaves no steps to use'],
-    ['match split b\nmatch a', 'PREFIX', 'The pieces of match split have no steps of their own'],
+    ['match split b\nmatch a', 'PREFIX', null],
   ] as const)('%s, %s as the target', (q, target, reason) => {
     const recipe = savedRecipe('r', 'R', 'replace {{target:tag}} with null')
     expect(whyNot(recipe, ctx(q), click(target, { place: target === 'PREFIX' ? 'prefix' : 'suffix' }))).toBe(reason)

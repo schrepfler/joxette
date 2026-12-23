@@ -12,7 +12,7 @@ import java.util.List;
 
 /**
  * Position of a SOL preview scan: the last entity id of the previous page, bound to the query it came from by a
- * fingerprint of (entity type, from, to, message types). Signed with {@link CursorSignature}, prefix {@code sp1|}.
+ * fingerprint of (entity type, from, to, message types, sample). Signed with {@link CursorSignature}, prefix {@code sp1|}.
  * The id is base64url-encoded so ids containing {@code |}, {@code .} or any unicode split unambiguously.
  */
 public record PreviewCursor(String lastEntityId, String fingerprint) {
@@ -22,6 +22,12 @@ public record PreviewCursor(String lastEntityId, String fingerprint) {
 
     /** Null bounds are written as {@code -} and real instants as {@code @<iso>}, so they never collide. */
     public static String fingerprint(String entityType, Instant from, Instant to, List<String> messageTypes) {
+        return fingerprint(entityType, from, to, messageTypes, null);
+    }
+
+    /** With the sample the pages are ordered by; without one the fingerprint is the four-argument one. */
+    public static String fingerprint(String entityType, Instant from, Instant to, List<String> messageTypes,
+                                     Integer sample) {
         StringBuilder sb = new StringBuilder();
         field(sb, entityType);
         field(sb, from == null ? "-" : "@" + from);
@@ -29,6 +35,7 @@ public record PreviewCursor(String lastEntityId, String fingerprint) {
         List<String> types = messageTypes == null ? List.of() : messageTypes.stream().sorted().toList();
         sb.append(types.size()).append(';');
         types.forEach(t -> field(sb, t));
+        if (sample != null) field(sb, "#" + sample);
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest, 0, 12);

@@ -438,9 +438,15 @@ replace <old_tag_name> with <replace pattern>
 An index or slice reaching outside the tag gives no events there. As after any `replace`, the replaced tag
 then names the replacement. `match split` leaves no tags, so these work after a plain `match`.
 
-`dims` are the exception: they read the tags with their bounds from before the replacement, so `replace A with A[-1]
-dims A.k = 1` over `a a a b c`, with `A` on the three `a`s, also sets `k` on `b` and `c`, and fails on a sequence
-shorter than those bounds.
+A new event is tagged by its name in the pattern, a bare `(new_event)` by the event's, unless the match already has a
+tag of that name: `replace A with A >> Wait(pause)` followed by `set Wait.pace = 30s` works.
+
+`dims` are written on the replacement. A value for a dim on events reads what was replaced (`sum(A.value)` below is over
+the old `A`), a value for a dim of the whole sequence reads the result (`dims kept = length(SEQ)`).
+
+After `match split`, a later `match` runs on every piece and leaves each piece its own tags: `set`, `replace` and `filter`
+use the tags of the piece they work on, and do nothing with a tag in a piece that didn't match. The query matched when any
+piece did; the tags and element spans in the result are those of the last piece that did.
 
 New events get `ts` set to the first event's `ts` unless explicitly overridden in `dims`.
 

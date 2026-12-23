@@ -446,7 +446,7 @@ test('paths, tree: the default chart, centred, and keep only this path works fro
   await expect(canvas).toBeVisible()
   await expect(page.getByRole('group', { name: 'Chart' }).getByRole('button', { name: 'Tree' })).toHaveAttribute('aria-pressed', 'true')
   const c = (await canvas.boundingBox())!
-  const panel = (await page.getByRole('tabpanel').boundingBox())!
+  const panel = (await page.getByRole('tabpanel', { name: 'Paths' }).boundingBox())!
   expect(Math.abs((c.x + c.width / 2) - (panel.x + panel.width / 2))).toBeLessThanOrEqual(2)
 
   await page.getByRole('treeitem', { name: /^home · / }).focus()
@@ -461,7 +461,7 @@ test('paths: the radial chart sits in the middle of its panel', async ({ page })
   await page.goto('/streams/new?entityType=order&tab=paths&chart=radial')
   await expect.poll(() => m.examples.length).toBe(1)
   const c = (await page.getByTestId('sunburst-canvas').boundingBox())!
-  const panel = (await page.getByRole('tabpanel').boundingBox())!
+  const panel = (await page.getByRole('tabpanel', { name: 'Paths' }).boundingBox())!
   expect(Math.abs((c.x + c.width / 2) - (panel.x + panel.width / 2))).toBeLessThanOrEqual(2)
 })
 
@@ -541,7 +541,8 @@ test('model: hidden screen-reader text does not make the page scroll', async ({ 
   const model = page.getByRole('list', { name: 'Sequence model' })
   await expect(model.getByRole('listitem')).toHaveCount(15)
   const { overflow, column } = await model.evaluate((ul) => {
-    const col = ul.parentElement!.parentElement!
+    let col = ul.parentElement!
+    while (getComputedStyle(col).overflowY !== 'auto') col = col.parentElement!
     const doc = document.scrollingElement!
     return { overflow: doc.scrollHeight - doc.clientHeight, column: col.scrollHeight - col.clientHeight }
   })

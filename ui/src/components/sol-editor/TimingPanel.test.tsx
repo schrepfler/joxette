@@ -185,4 +185,15 @@ describe('TimingPanel', () => {
 
   it.each([['500ms', 500], ['2s', 2000], ['1.5min', 90000], ['1h', 3600000], ['1d', 86400000], ['1w', 604800000], ['-2s', null], ['-0s', null], ['-0.5ms', null], ['2 hours', null], ['', null]])(
     'parses %s', (text, ms) => expect(parseDuration(text)).toBe(ms))
+
+  it('the slider writes a duration up to the recorded waits', () => {
+    setup()
+    const slider = screen.getByRole('slider', { name: 'Duration, up to the recorded waits' })
+    fireEvent.change(slider, { target: { value: '50' } })
+    expect(duration().value).toBe('30s')
+    fireEvent.change(slider, { target: { value: '100' } })
+    expect(duration().value).toBe('2min')
+    fireEvent.change(slider, { target: { value: '0' } })
+    expect(duration().value).toBe('0s')
+  })
 })

@@ -287,7 +287,7 @@ export function describeElement(text: string): { named: boolean; single: boolean
   return { named: toks[0]?.kind === 'ident' && toks[1]?.text === '(', single: parseElement(toks)?.single ?? false };
 }
 
-function findElement(query: string, el: ElementRef): { pe: PatternEl; parsed: Parsed } | Refusal {
+export function findElement(query: string, el: ElementRef): { pe: PatternEl; parsed: Parsed } | Refusal {
   for (const pattern of patternsOf(query)) {
     for (const pe of pattern) {
       if (pe.start === el.sourceStart && pe.end === el.sourceEnd) {
@@ -377,11 +377,11 @@ export function collapseEventTokens(query: string): Tok[] {
 }
 
 /**
- * The labels of the first pattern's elements, in order: the tag, or the event's name for a bare event (the engine tags it
+ * The labels of the main pattern's elements (the first after those that only choose entities), in order: the tag, or the event's name for a bare event (the engine tags it
  * so). Gaps, anchors and untagged groups have none. Reads unfinished elements too (`match A(`).
  */
 export function patternLabels(query: string): string[] {
-  const labels = (patternsOf(query)[0] ?? []).map((pe) => pe.toks[0])
+  const labels = (patternsOf(query)[leadingFilters(query)] ?? []).map((pe) => pe.toks[0])
     .filter((t) => isName(t) && !t.unclosed && t.text !== 'start' && t.text !== 'end').map(unquoted);
   return [...new Set(labels)];
 }
@@ -678,9 +678,9 @@ export function removeFromPattern(query: string, el: ElementRef): SolEdit | Refu
 export function addToPattern(
   query: string,
   where: { kind: 'prefix' | 'suffix' | 'gap'; el?: ElementRef; firstStart?: number; lastEnd?: number },
-  event: string,
+  event: string | string[],
 ): SolEdit | Refusal {
-  const name = patternEvent(event);
+  const name = [event].flat().map(patternEvent).join(' >> ');
   if (where.kind === 'gap') {
     if (!where.el) return STALE;
     const found = findElement(query, where.el);
@@ -721,6 +721,29 @@ export interface PathStep {
   element: number | null;
 }
 
+/** How many `match …` + `filter [not] MATCHED` pairs come before the query's main match: they only choose entities. */
+export function leadingFilters(query: string): number {
+  const sts = statements(query, scanSol(query)).filter((st) => st.keyword !== 'param');
+  let n = 0;
+  while (sts[2 * n]?.keyword === 'match' && sts[2 * n].toks[1]?.text !== 'split'
+    && /^filter (not )?MATCHED$/.test(sts[2 * n + 1]?.toks.map((t) => t.text).join(' ') ?? '')
+    && sts.slice(2 * n + 2).some((st) => st.keyword === 'match')) n++;
+  return n;
+}
+
+/** Why the paths on show aren't those of the recorded messages before the match. */
+export function reshapedReason(query: string): string | null {
+  const sts = statements(query, scanSol(query));
+  const reshaped = sts.some((st) => {
+    const [, target, open] = st.toks.map((t) => t.text);
+    return st.keyword === 'replace'
+      && (target === 'PREFIX' || target === 'SUFFIX' || ((target === 'before' || target === 'after') && open === '('));
+  });
+  if (reshaped) return 'Not available while the query reshapes the prefix or suffix';
+  // the path is what is left after `collapse`: as a pattern it would miss the events it removed
+  return sts.some((st) => st.keyword === 'collapse') ? 'Not available while the query collapses repeats' : null;
+}
+
 /**
  * Narrows the single `match` to one sunburst path: `start >> <prefix events> >>` before the first pattern element
  * and ` >> <suffix events>` after the last. A path ending inside the prefix gets `start >> e1 >> … >> * >> `.
@@ -730,17 +753,11 @@ export function keepOnlyPath(
   path: PathStep[],
   pattern: { firstStart: number; lastEnd: number; elements: number[] },
 ): SolEdit | Refusal {
-  const patterns = patternsOf(query);
+  // the entities "Drop this path" and the like removed are gone before the match on show
+  const patterns = patternsOf(query).slice(leadingFilters(query));
   if (patterns.length !== 1) return { refused: 'Only for queries with one match' };
-  const sts = statements(query, scanSol(query));
-  const reshaped = sts.some((st) => {
-    const [, target, open] = st.toks.map((t) => t.text);
-    return st.keyword === 'replace'
-      && (target === 'PREFIX' || target === 'SUFFIX' || ((target === 'before' || target === 'after') && open === '('));
-  });
-  if (reshaped) return { refused: 'Not available while the query reshapes the prefix or suffix' };
-  // the path is what is left after `collapse`: as a pattern it would miss the events it removed
-  if (sts.some((st) => st.keyword === 'collapse')) return { refused: 'Not available while the query collapses repeats' };
+  const reshaped = reshapedReason(query);
+  if (reshaped !== null) return { refused: reshaped };
   const prefix: string[] = [];
   const suffix: string[] = [];
   const elements: number[] = [];

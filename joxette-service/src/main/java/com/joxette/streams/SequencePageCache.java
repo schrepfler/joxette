@@ -54,9 +54,14 @@ public class SequencePageCache {
 
     /** One page of {@link StreamSequenceLoader#loadPage}: everything that decides its contents. */
     public record PageKey(String entityType, Instant from, Instant to, List<String> messageTypes, String planKey,
-                          String afterEntityId) {
+                          String afterEntityId, Integer sample) {
         public PageKey {
             messageTypes = messageTypes == null ? null : List.copyOf(messageTypes);
+        }
+
+        public PageKey(String entityType, Instant from, Instant to, List<String> messageTypes, String planKey,
+                       String afterEntityId) {
+            this(entityType, from, to, messageTypes, planKey, afterEntityId, null);
         }
     }
 

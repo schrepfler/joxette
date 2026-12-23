@@ -1,7 +1,7 @@
 // The form for a recipe's blanks: the line it will add to the query, and how many entities would stay.
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import type { SolHints, SolRecipe } from '../../api/client'
-import { fieldNames, fieldValues, valueText } from '../sol-hints'
+import { fieldNames, fieldValues, mayBeNumber, valueText } from '../sol-hints'
 import { btn, btnOff } from './buttonStyles'
 import { stepKey } from './followStep'
 import { numberText } from './groupRows'
@@ -39,6 +39,8 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     .filter((p) => p.type === 'tag').map((p) => [p.name, steps.length > 0 ? stepKey(query, steps[0]) : null])))
   /** Until something is typed or picked, an empty blank is not yet a mistake. */
   const [edited, setEdited] = useState(false)
+  /** The value blanks whose number is meant as a text, where the field's type isn't known. */
+  const [asText, setAsText] = useState<Record<string, boolean>>({})
   const id = useId()
   const rootRef = useRef<HTMLFormElement>(null)
   useEffect(() => {
@@ -69,6 +71,13 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
     return { events, field: name ? (typed[name] ?? '').trim() : field ?? '' }
   }
 
+  /** Whether to ask if the number in a `value` blank is one. */
+  const unsure = (p: Placeholder): boolean => {
+    if (p.type !== 'value') return false
+    const { events, field } = context(p)
+    return mayBeNumber(hints, events, field, textOf(p))
+  }
+
   /** The SOL for a blank, or why it can't be written. */
   const read = (p: Placeholder): { fill: ElementRef | string } | { problem: string } => {
     const text = textOf(p)
@@ -83,6 +92,7 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
       case 'operator': return { fill: text }
       case 'value': {
         const { events, field } = context(p)
+        if (unsure(p) && !asText[p.name]) return { fill: text.trim() }
         return text === '' ? empty : { fill: valueText(hints, events, field, text) }
       }
       case 'duration':
@@ -184,10 +194,23 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
       }}>
       <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{title}</div>
       {fields.map((p) => (
-        <label key={p.name} style={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-          <span>{p.name}</span>
-          {control(p)}
-        </label>
+        <Fragment key={p.name}>
+          <label style={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }}>
+            <span>{p.name}</span>
+            {control(p)}
+          </label>
+          {unsure(p) && (
+            <div role="radiogroup" aria-label={`${p.name} is a`} style={{ display: 'flex', gap: 12, fontSize: 12 }}>
+              {(['Number', 'Text'] as const).map((kind) => (
+                <label key={kind} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  <input type="radio" name={`${id}-${p.name}-kind`} checked={!!asText[p.name] === (kind === 'Text')}
+                    onChange={() => setAsText((t) => ({ ...t, [p.name]: kind === 'Text' }))} />
+                  {kind}
+                </label>
+              ))}
+            </div>
+          )}
+        </Fragment>
       ))}
       {line !== undefined && <code data-testid="recipe-line" style={{ ...mono, color: 'var(--ink-primary)' }}>{line}</code>}
       {/* always there, so that a change is announced */}

@@ -8,6 +8,7 @@ import { ModalDialog } from '../ModalDialog'
 import { compactDuration } from '../stream/streamDraw'
 import { SPEEDS } from './PreviewFooter'
 import { btn } from './buttonStyles'
+import { sentAgain } from './stepEdits'
 import { ParameterInputs } from './ParametersPanel'
 import { changedValues, draftsOf, paramProblem, type ParamDrafts, type ParamValue } from './solParams'
 
@@ -135,6 +136,7 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initial
   }, [estimateKey, stream.id])
 
   const running = status === 'running'
+  const again = sentAgain(stream.sol ?? '')
   const startReason = running ? 'A replay is running' : blocked
 
   const start = () => {
@@ -214,6 +216,11 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initial
           </div>
         )}
 
+        {again.length > 0 && (
+          <p role="note" style={{ margin: 0, fontSize: 13, color: 'var(--signal-error-ink)' }}>
+            {`This stream sends messages more than once: those of ${again.join(', ')}`}
+          </p>
+        )}
         {blocked && <p style={{ ...hint, margin: 0 }}>{blocked}</p>}
         {estimate && (
           <p style={{ margin: 0, fontSize: 13 }}>

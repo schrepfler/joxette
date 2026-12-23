@@ -15,6 +15,7 @@ export function ElementMenu({ items, anchor, onPick, onClose }: ElementMenuProps
   const id = useId()
   const groups: { name: string; items: SunMenuItem[] }[] = [
     { name: 'View', items: items.filter((i) => i.group === 'view') },
+    { name: 'Next event', items: items.filter((i) => i.group === 'next') },
     { name: 'SOL', items: items.filter((i) => i.group === 'sol') },
     { name: 'Recipes', items: items.filter((i) => i.group === 'recipe') },
   ].filter((g) => g.items.length > 0)

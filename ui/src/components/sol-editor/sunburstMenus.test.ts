@@ -65,6 +65,13 @@ describe('sunburstMenuItems', () => {
       .toBe("match start >> 'orders.events' >> search_page >> * >> checkout")
   })
 
+  it('drops a path by a match of its own', () => {
+    const item = byLabel(sunburstMenuItems(3, ctx(), 'replayed', 0), 'Drop this path')
+    expect(item.action).toMatchObject({ type: 'edit', edit: { changes: [{ from: 0, to: 0,
+      insert: 'match start >> home >> search_page >> ()+ >> checkout\nfilter not MATCHED\n' }] } })
+    expect(byLabel(sunburstMenuItems(2, ctx(), 'recorded', 0), 'Drop this path').disabledReason).toBe('Switch to Replayed to drop a path')
+  })
+
   it('recordedViewDisablesKeepOnlyPath', () => {
     expect(byLabel(sunburstMenuItems(2, ctx(), 'recorded', 0), 'Keep only this path').disabledReason)
       .toBe('Switch to Replayed to keep a path')

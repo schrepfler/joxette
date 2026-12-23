@@ -38,6 +38,8 @@ export interface LayoutOptions {
   openEdges?: ReadonlySet<SeqEdge>
   /** Default `dividers`; the Recorded view acts as `off`. */
   split?: SplitView
+  /** Colours the events by their name instead of their step's tag. */
+  eventColours?: Record<string, SolTagColor>
   /** The field columns, in order (see `fieldColumns`). Default none. */
   fields?: string[]
 }
@@ -411,7 +413,7 @@ export function layoutSequences(examples: SolSequenceExample[], tagColors: Recor
         if (c.recorded !== undefined) el.recorded = c.recorded
         if (k > 0) el.occurrence = k
         chips.push({
-          x, w: m.chipW, label: c.event, colour: colourOf(s, tagColors), el, tip: chipTip(c.event, c.ts, c.prevTs),
+          x, w: m.chipW, label: c.event, colour: opts.eventColours ? opts.eventColours[c.event] ?? SOL_NEUTRAL : colourOf(s, tagColors), el, tip: chipTip(c.event, c.ts, c.prevTs),
           ariaLabel: `${c.event}, step ${offset + i + 1} of ${total}, entity ${ex.entityId}${c.removed ? ', removed by the query' : ''}`,
           removed: c.removed, step: stepOf(c),
         })

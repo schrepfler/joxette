@@ -1,6 +1,7 @@
 package com.joxette.replay;
 
 import com.joxette.api.error.InvalidCursorException;
+import com.joxette.api.error.ValidationException;
 import com.joxette.replay.SolMatchService.SolBatchResult;
 import com.joxette.replay.SolMatchService.SolGroupsResult;
 import com.joxette.replay.SolMatchService.SolSequenceExample;
@@ -27,6 +28,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -85,8 +87,9 @@ class SolMatchServicePageTest {
         when(loader.loadPage(eq("order"), any(), any(), nullable(String.class), anyInt())).thenAnswer(inv -> {
             String after = inv.getArgument(3);
             int size = inv.getArgument(4);
-            List<String> ids = new ArrayList<>(after == null ? sequences.keySet()
-                    : sequences.tailMap(after, false).keySet());
+            Comparator<String> order = inv.<LoadOptions>getArgument(1).pageOrder();
+            List<String> ids = new ArrayList<>(sequences.keySet().stream().sorted(order)
+                    .filter(id -> after == null || order.compare(id, after) > 0).toList());
             boolean more = ids.size() > size;
             if (more) ids = ids.subList(0, size);
             List<LoadedSequence> page = ids.stream().map(this::loaded).toList();
@@ -146,6 +149,47 @@ class SolMatchServicePageTest {
         } catch (SQLException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Test
+    void aSamplesPagesCoverEveryEntityOnceWithCountModesTotals() throws Exception {
+        entities(250, i -> i % 3 == 0);
+        LoadOptions sampled = new LoadOptions(null, null, null, 7);
+        List<String> seen = new ArrayList<>();
+        SolBatchResult r = null;
+        do {
+            r = service.previewPage("order", QUERY, SolParser.parseProgram(QUERY), Map.of(), sampled, 2.0,
+                    r == null ? null : r.nextCursor(), true);
+            seen.addAll(ids(r));
+        } while (r.nextCursor() != null);
+
+        assertThat(seen).containsExactlyInAnyOrderElementsOf(sequences.keySet());
+        assertThat(seen.subList(0, 100)).isNotEqualTo(new ArrayList<>(sequences.keySet()).subList(0, 100));
+        // the sunburst's nodes are numbered as they are met, so its order may differ
+        SolBatchResult count = countMode(QUERY, 5000);
+        assertThat(r.totalSequences()).isEqualTo(count.totalSequences());
+        assertThat(r.matchedSequences()).isEqualTo(count.matchedSequences());
+        assertThat(r.model()).isEqualTo(count.model());
+        assertThat(r.next()).isEqualTo(count.next());
+
+        String cursor = service.previewPage("order", QUERY, SolParser.parseProgram(QUERY), Map.of(), sampled, 2.0,
+                null, true).nextCursor();
+        assertThatThrownBy(() -> page(QUERY, cursor, true)).isInstanceOf(InvalidCursorException.class);
+    }
+
+    @Test
+    void entityExamplesAreTheAskedOnesInOrderMatchedOrNot() {
+        entities(5, i -> i % 2 == 0);
+
+        SolBatchResult r = service.entityExamples("order", SolParser.parseProgram(QUERY), Map.of(), OPTIONS, 2.0,
+                List.of("e0003", "gone", "e0002"));
+
+        assertThat(r.examples()).extracting(SolSequenceExample::entityId, SolSequenceExample::matched)
+                .containsExactly(tuple("e0003", false), tuple("e0002", true));
+        assertThat(r.totalSequences()).isEqualTo(2);
+        assertThat(r.nextCursor()).isNull();
+        assertThatThrownBy(() -> service.entityExamples("order", SolParser.parseProgram(QUERY), Map.of(), OPTIONS, 2.0,
+                Collections.nCopies(21, "e0001"))).isInstanceOf(ValidationException.class);
     }
 
     private static List<String> ids(SolBatchResult r) {

@@ -4,6 +4,10 @@ import {
   formatSolDuration, freeParamName, isRefusal, timingEdit, type ElementRef, type SolEdit, type TimingRule, type TimingScope,
 } from './solEdits'
 import { btn, btnOff } from './buttonStyles'
+import { compactDuration } from '../stream/streamDraw'
+import { applyChanges } from './menuShared'
+import type { RemainingScan } from './useRemaining'
+import { useReplayTime } from './useReplayTime'
 import { DURATION_HINT, solDurationMs } from './solParams'
 
 type Kind = TimingRule['kind']
@@ -21,6 +25,10 @@ export function parseDuration(text: string): number | null {
   return ms !== null && !text.trim().startsWith('-') ? ms : null
 }
 
+const SLIDER_STEPS = 100
+/** To two digits, whole milliseconds. */
+const roundMs = (ms: number) => Math.round(Number(ms.toPrecision(2)))
+
 export interface TimingPanelProps {
   target: ElementRef | 'PREFIX' | 'SUFFIX'
   scope: TimingScope
@@ -28,11 +36,13 @@ export interface TimingPanelProps {
   row: SolModelRow | null
   /** The rule selected when the panel opens (default: Cap at). */
   initialKind?: Kind
+  /** What the preview scans, to say what the rule does to its replay time. */
+  scan?: RemainingScan
   onApply(edit: SolEdit): void
   onCancel(): void
 }
 
-export function TimingPanel({ target, scope, query, row, initialKind = 'cap', onApply, onCancel }: TimingPanelProps) {
+export function TimingPanel({ target, scope, query, row, initialKind = 'cap', scan, onApply, onCancel }: TimingPanelProps) {
   const [kind, setKind] = useState<Kind>(initialKind)
   const [duration, setDuration] = useState('2s')
   const [factor, setFactor] = useState('2')
@@ -66,6 +76,10 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
   const edit = rule ? timingEdit(query, target, scope, rule) : null
   const refusal = edit && isRefusal(edit) ? edit.refused : null
   const error = problem ?? refusal
+  const effect = useReplayTime(scan, query, edit && !isRefusal(edit) && problem === null ? applyChanges(query, edit.changes).text : null)
+  /** The slider's end: past most of the recorded waits, and never short of what is typed. */
+  const longest = Math.max(row?.p90OriginalMs ?? 0, (row?.medianOriginalMs ?? 0) * 2)
+  const typedMs = parseDuration(duration)
   const isWait = kind === 'cap' || kind === 'fixed'
   // The lines the edit adds: with a parameter its declaration comes first.
   const preview = edit && !isRefusal(edit)
@@ -99,6 +113,13 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
             <input className="jx-input-box" value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
               style={{ fontFamily: 'var(--font-mono)' }} />
           </label>
+          {longest > 0 && (
+            <input type="range" aria-label="Duration, up to the recorded waits" min={0} max={SLIDER_STEPS} step={1}
+              value={Math.min(SLIDER_STEPS, Math.round(Math.sqrt((typedMs ?? 0) / longest) * SLIDER_STEPS))}
+              aria-valuetext={duration}
+              // squared: the short waits, which most rules want, get most of the slider
+              onChange={(e) => setDuration(formatSolDuration(roundMs((Number(e.target.value) / SLIDER_STEPS) ** 2 * longest)))} />
+          )}
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={useParam} onChange={(e) => setUseParam(e.target.checked)} />
             Use a parameter
@@ -121,6 +142,12 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', on
       )}
       {hints && <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{hints}</div>}
       {preview.map((line, i) => <code key={i} style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{line}</code>)}
+      {effect !== null && (
+        <div role="status" data-testid="timing-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>
+          {effect === 'loading' ? 'Measuring the effect…' : effect === 'failed' ? "The effect couldn't be measured"
+            : `First ${effect.scanned} entities replay in ${compactDuration(effect.after)} instead of ${compactDuration(effect.before)}`}
+        </div>
+      )}
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
         <button type="button" style={btn} onClick={onCancel}>Cancel</button>

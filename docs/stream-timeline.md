@@ -308,10 +308,11 @@ so Back to the editor shows the same rows without a request, and a cached previe
 example never adds a history entry): `sol` (the query text, written 300 ms after the last keystroke, since browsers
 throttle `history.replaceState`, and at once when the editor is left or the page hidden; left out when it is the saved
 query, or a new stream's generated one), `speed`, `unmatched=true`, `tab` (`paths` | `barcode` | `table`; an old `sunburst` link opens Paths), `chart=radial` (the Paths chart; the default `tree` is left out), `example` (the selected entity id; cleared when
-the query text, speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
+the query text (except by the session's own timeline), speed or toggle change, or when it isn't among the loaded rows), `layout` (`full` | `fold` | `align`;
 the default `both` and unknown values are left out), `marks=bars` (the default `markers` is left out), `split`
 (`off` | `rows`; the default `dividers` is left out; unknown values of either read as the default), `group` and `measure`
-(the Table tab's choices, below) and `pages` (pages loaded; a refresh or
+(the Table tab's choices, below), `sample` (the shuffled order), `pin` (repeated, a pinned entity id), `colour=events` (the default
+`tags` is left out) and `pages` (pages loaded; a refresh or
 shared link loads that many again, at most 20 (a larger value stays in the URL until the next load writes the count),
 then puts the rows back at the scroll offset saved in sessionStorage under
 `sol-preview-scroll:<path + search>`). On `/streams/{id}/edit` a `sol` in the URL wins over the saved query and the
@@ -442,8 +443,9 @@ the rest of the menu works.
 - The clicked step (`target`) and the clicked event are filled in. Another step is a choice of the steps before the clicked
   one, the first selected. The operator starts as `=`, or `>` before a duration.
 - A field suggests the fields of the step's events, nested and `ix_` ones included, and a value the field's common values
-  ("Field hints"). A value is written as a number or boolean when the hints say the field is one, else quoted, so also when
-  they don't know the field or say `mixed`.
+  ("Field hints"). A value is written as a number or boolean when the hints say the field is one, else quoted. When
+  they don't know the field or say `mixed` and the value reads as a number, the form asks **Number** or **Text**, starting
+  at Number; one with a leading 0 is a text.
 - **Effect.** 300 ms after the last change the candidate query is counted over the first 100 entities (`sol-groups`,
   `remaining`), with the preview's window, message types, parameter values and speed; a newer change cancels the request.
   It reads "53 of the first 100 entities stay" ("N of M entities stay" when M is all of them): the entities with an event
@@ -464,6 +466,55 @@ step aside), that declares or uses a parameter, or that refers to a step other t
 (Delete asks first). Built-ins aren't listed. Saved recipes are shared by everyone who uses the installation, and both
 dialogs say so. The editor sends no `X-API-Key`, so where one is configured, saving, renaming and deleting are refused
 unless something in front of the service adds it; the error shows in the dialog.
+
+### Working on the preview
+
+**More in the element menus.**
+
+- **Next event.** An event's menu lists what follows the match most often, "Then `paid` · 60%"; picking one adds it to the end
+  of the pattern.
+- **Counts.** The timing item of a gap shows its median and p90, and "Show in Paths" the number of sequences on the same path.
+- **Timing panel.** A slider sets the duration, up to the recorded waits. Under it the panel says what the change does:
+  "First 100 entities replay in 4h instead of 2d". The query changes only on Apply.
+
+**Several events.** Shift-click (or Shift with the arrow keys) selects the events of one row between two chips. "Use these
+events…" then offers to keep or drop the sessions with that run, to add the events to the pattern when they lie in one gap,
+the prefix or the suffix, and the saved recipes that apply to a run. Escape or Clear ends the selection.
+
+**Pinned entities.** "Pin on top", in the menu of an entity's name, keeps that entity as the first row, marked `▲`, while the
+query changes, at most 10. It stays when it doesn't match or isn't in the scanned pages: the editor asks for it by id
+(`entityIds`). Until both answers are there the earlier rows stay, so rows of two queries never mix. Totals, model and Paths
+leave pinned entities out unless the scan reached them.
+
+**Shuffle** scans the entities in another order (`sample`), so that the first 100 aren't always the lowest ids; the Table
+tab and the counts in forms follow it. The order is repeatable and kept in the URL. **In order** goes back.
+
+**Colour** switches the chips of Examples and Barcode between the step's colour and one colour per event name.
+
+**Under the query**, beside Model:
+
+- **Events** and **Fields** list what the field hints found ("Field hints"); a click writes the name at the cursor.
+- **History** keeps the last 50 queries of the entity type that gave a result for 3 seconds, were run with Ctrl/Cmd-Enter or
+  were saved. A click restores one, as a change that can be undone. It is stored in this browser only (`localStorage`), with
+  whatever ids and values the queries hold, until "Clear history".
+
+**Timeline edits.** In the session panel, drag over the recorded track or tick steps in the table. The edits apply to whole
+steps, in every sequence and not only the one shown, and each is written into the query:
+
+| Edit | Writes |
+|---|---|
+| Cut the time | `set A.pace = 0s` |
+| Trim gaps to 2s | `set A.pace = least(A.dt, 2s)` |
+| Remove events | `replace A with null` |
+| Repeat… | `replace A with A >> A` |
+| Copy, then Paste before / after | `replace B with A >> B` / `replace B with B >> A` |
+| Copy, then Move before / after | the same, and the copied step is removed from its place |
+
+- Repeat and Paste send messages more than once, so they ask first ("Send again"), and the replay dialog says it again.
+- Pasting works only next to a step that has an event in every match; next to an optional step or a gap it is refused, as the
+  copy would be lost wherever that step is empty.
+- **Edits** lists the lines that change timing or events, each with Remove. "Undo the last change" is the editor's undo.
+- The panel stays on the session that was edited.
 
 ### Sequence model
 
@@ -578,8 +629,10 @@ children), "Zoom out" (any node while zoomed; the centre is not a node), and
 Replayed only (disabled with "Switch to Replayed to keep a path" in Recorded) and refuses with: "Only for queries with one
 match", "This path's order differs from the pattern", `"<name>" can't be written as a pattern event`, "Not available while the
 query reshapes the prefix or suffix"; when it would change nothing it is disabled with "Already narrowed to this path".
-SOL-editing items are disabled while the preview is stale. "Drop this path" is deferred (phase 5): SOL has no direct "not this
-prefix" form, so it would need a second `match` and move the sequence model off the editor's pattern.
+SOL-editing items are disabled while the preview is stale. "Drop this path" is its opposite: it
+puts `match <path>` and `filter not MATCHED` before the query's own match, whose steps, colours and model stay as they are.
+Each further path adds another pair. Selecting a node also shows its path under the chart: how many sequences take it, their
+share of all and of the step before, the average times to it, and what follows with its share.
 
 **Session panel.** Under the tabs, for one example or all of them merged. A recorded and a replayed track are joined by warp
 bands. Replayed edges are laid end to end (`replayedMs`). Recorded edges come from the recorded timestamps: every band (prefix,

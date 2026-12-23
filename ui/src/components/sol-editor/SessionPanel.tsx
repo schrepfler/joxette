@@ -7,6 +7,9 @@ import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
 import { NOTHING_TO_PLAY, dryRunLog, mergedSchedule, recordedAt, sessionSchedule, warpBands, type WarpBand } from './scrubber'
 import { btn } from './buttonStyles'
+import type { MenuContext } from './menuShared'
+import type { SolEdit } from './solEdits'
+import { TimelineEdit } from './TimelineEdit'
 
 const W = 1000
 const REC_Y = 4
@@ -35,9 +38,11 @@ export interface SessionPanelProps {
   tagColors: Record<string, SolTagColor>
   speed: number
   dimmed: boolean
+  /** Lets the steps be edited: the query and result the examples are of, and where the edits go. */
+  edit?: { ctx: MenuContext; onEdit(edit: SolEdit): void; onUndo(): void }
 }
 
-export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }: SessionPanelProps) {
+export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed, edit }: SessionPanelProps) {
   const merged = row === 'merged'
   const ex = merged ? null : examples[row] ?? examples[0] ?? null
 
@@ -54,9 +59,14 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
   /** The playhead for the animation frames; written only by effects and event handlers, never during render. */
   const head = useRef(0)
   const at = Math.min(playhead, total)
+  /** Selected bands, by index, and the drag that selects more: its start, in recorded time. */
+  const [chosen, setChosen] = useState<ReadonlySet<number>>(() => new Set())
+  const brush = useRef<{ from: number; add: ReadonlySet<number> } | null>(null)
 
   // A different session (or a new result) starts again from 0.
   useEffect(() => { setPlaying(false); head.current = 0; setPlayhead(0) }, [row, examples])
+  // an appended page leaves the session as it is
+  useEffect(() => { setChosen(new Set()); brush.current = null }, [ex])
 
   useEffect(() => {
     if (!playing) return
@@ -85,6 +95,16 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
   const repX = (ms: number) => (total > 0 ? (ms / total) * W : 0)
   const title = merged ? `All ${examples.length}, merged` : `${ex!.entityId} · how it replays`
   const nothing = total <= 0
+  const canEdit = edit !== undefined && ex !== null && ex.segments.length > 0
+  const picked = canEdit ? [...chosen].filter((i) => i < bands.length).sort((a, b) => a - b) : []
+  const brushTo = (e: React.PointerEvent<SVGRectElement>) => {
+    const b = brush.current
+    const box = e.currentTarget.getBoundingClientRect()
+    if (!b || box.width <= 0) return
+    const to = Math.min(Math.max((e.clientX - box.left) / box.width, 0), 1) * recTotal
+    const [lo, hi] = [Math.min(b.from, to), Math.max(b.from, to)]
+    setChosen(new Set([...b.add, ...bands.flatMap((x, i) => (x.rec0 < Math.max(hi, lo + 1e-6) && x.rec1 > lo ? [i] : []))]))
+  }
   // Recorded time no band covers (removed records, a dropped prefix): the rows then sum to the Total.
   const uncovered = Math.max(0, recTotal - bands.reduce((n, b) => n + b.rec1 - b.rec0, 0))
 
@@ -122,6 +142,10 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
               <rect x={recX(b.rec0)} y={REC_Y} width={Math.max(recX(b.rec1) - recX(b.rec0), 0)} height={TRACK_H} fill={b.colour.strong}>
                 <title>{b.label}</title>
               </rect>
+              {chosen.has(i) && canEdit && (
+                <rect data-testid="chosen-band" x={recX(b.rec0)} y={REC_Y} width={Math.max(recX(b.rec1) - recX(b.rec0), 2)} height={TRACK_H}
+                  fill="none" strokeWidth={3} vectorEffect="non-scaling-stroke" style={{ stroke: 'var(--ink-primary)' }} />
+              )}
               <rect x={repX(b.rep0)} y={REP_Y} width={Math.max(repX(b.rep1) - repX(b.rep0), 0)} height={TRACK_H} fill={b.colour.strong}>
                 <title>{b.label}</title>
               </rect>
@@ -136,6 +160,21 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
             <line data-testid="recorded-line" x1={recX(recordedAt(bands, at))} x2={recX(recordedAt(bands, at))}
               y1={REC_Y} y2={REC_Y + TRACK_H} strokeDasharray="4 3" strokeWidth={2} vectorEffect="non-scaling-stroke"
               style={{ stroke: 'var(--ink-primary)' }} />
+          )}
+          {canEdit && (
+            // the whole track takes the drag; the steps are also ticked in the table, which the keyboard reaches
+            <rect data-testid="recorded-brush" x={0} y={REC_Y} width={W} height={TRACK_H} fill="transparent"
+              style={{ cursor: 'crosshair', touchAction: 'none' }}
+              onPointerDown={(e) => {
+                const box = e.currentTarget.getBoundingClientRect()
+                if (e.button !== 0 || box.width <= 0) return
+                e.currentTarget.setPointerCapture?.(e.pointerId)
+                brush.current = { from: ((e.clientX - box.left) / box.width) * recTotal, add: e.shiftKey ? chosen : new Set() }
+                brushTo(e)
+              }}
+              onPointerMove={brushTo} onPointerUp={() => { brush.current = null }} onPointerCancel={() => { brush.current = null }}>
+              <title>Drag to select steps</title>
+            </rect>
           )}
           <line x1={repX(at)} x2={repX(at)} y1={REP_Y - 4} y2={REP_Y + TRACK_H + 4} strokeWidth={2}
             vectorEffect="non-scaling-stroke" style={{ stroke: 'var(--ink-primary)' }} />
@@ -160,6 +199,10 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
           className="sv-playhead" style={{ position: 'absolute', left: 0, top: REP_Y, width: '100%', height: TRACK_H, margin: 0, cursor: 'ew-resize' }} />
       </div>
       <div style={hint}>{`Replayed · ${compactDuration(total)}`}</div>
+      {canEdit && (
+        <TimelineEdit ctx={edit.ctx} example={ex} selected={picked} labels={picked.map((i) => bands[i].label)}
+          onEdit={edit.onEdit} onUndo={edit.onUndo} onClear={() => setChosen(new Set())} />
+      )}
 
       <div role="log" aria-live="off" aria-label="At the playhead (dry run, nothing reaches Kafka)"
         title="At the playhead (dry run, nothing reaches Kafka)"
@@ -190,7 +233,19 @@ export function SessionPanel({ examples, row, onRow, tagColors, speed, dimmed }:
               const seg = b.segment === null ? null : ex.segments[b.segment]
               return (
                 <tr key={i} style={{ borderTop: '1px solid var(--rule)' }}>
-                  <td style={cell}>{b.label}</td>
+                  <td style={cell}>
+                    {canEdit ? (
+                      <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input type="checkbox" checked={chosen.has(i)} aria-label={`Select ${b.label}`} onChange={(e) => {
+                          const next = new Set(chosen)
+                          if (e.target.checked) next.add(i)
+                          else next.delete(i)
+                          setChosen(next)
+                        }} />
+                        {b.label}
+                      </label>
+                    ) : b.label}
+                  </td>
                   <td style={cell}>{seg ? seg.count : ex.events.length}</td>
                   <td style={cell}>{compactDuration(b.rec1 - b.rec0)}</td>
                   <td style={cell}>{compactDuration(b.rep1 - b.rep0)}</td>

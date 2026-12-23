@@ -36,7 +36,8 @@ class PreviewCursorTest {
                 PreviewCursor.fingerprint("order", FROM, TO.plusSeconds(1), List.of("a", "b")),
                 PreviewCursor.fingerprint("order", FROM, TO, List.of("a")),
                 PreviewCursor.fingerprint("order", null, TO, List.of("a", "b")),
-                PreviewCursor.fingerprint("order", FROM, null, List.of("a", "b")));
+                PreviewCursor.fingerprint("order", FROM, null, List.of("a", "b")),
+                PreviewCursor.fingerprint("order", FROM, TO, List.of("a", "b"), 1));
     }
 
     @ParameterizedTest

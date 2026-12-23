@@ -5,7 +5,7 @@ import type { ParamValue } from './solParams'
 import { PREVIEW_DEBOUNCE_MS } from './useStreamPreview'
 
 /** The entities a count looks at. */
-const SCANNED_ENTITIES = 100
+export const SCANNED_ENTITIES = 100
 
 export interface RemainingScan {
   entityType: string
@@ -15,6 +15,8 @@ export interface RemainingScan {
   from?: string
   to?: string
   messageTypes?: string[]
+  /** The preview's scan order: the first entities are the ones on show. */
+  sample?: number
 }
 
 export type Remaining = { remaining: number; scanned: number; hasMore: boolean } | 'loading' | 'failed' | null
@@ -24,9 +26,9 @@ export type Remaining = { remaining: number; scanned: number; hasMore: boolean }
  * a superseded or unmounted request is aborted, which cancels it on the server.
  */
 export function useRemaining(scan: RemainingScan, query: string | null): Remaining {
-  const { entityType, params, speed, from, to, messageTypes } = scan
+  const { entityType, params, speed, from, to, messageTypes, sample } = scan
   const body = query === null ? null : {
-    query, speed, from, to, messageTypes, maxSequences: SCANNED_ENTITIES,
+    query, speed, from, to, messageTypes, sample, maxSequences: SCANNED_ENTITIES,
     params: params && Object.keys(params).length > 0 ? params : undefined,
   }
   const key = body && hashKey([entityType, body])

@@ -33,6 +33,10 @@ describe('extractPatternTags', () => {
   it('deduplicates repeated names', () => {
     expect(extractPatternTags('match a >> b >> a')).toEqual(['a', 'b'])
   })
+
+  it('gives the tags of a later match a place after the first one\'s', () => {
+    expect(extractPatternTags('match split A(x)\nmatch B(y) >> C(z)')).toEqual(['A', 'B', 'C'])
+  })
 })
 
 describe('buildTagColors', () => {

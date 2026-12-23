@@ -48,29 +48,19 @@ Each ruling reads: what was decided — why — what it costs if wrong.
   `docs/superpowers/specs/2026-12-22-sol-hints-params-design.md`): the Parameters panel, "Use a parameter" in the Timing panel,
   parameters in the replay dialog; nested fields (`A[0].address.city`), numbers equal by value, lists after `in` and quoted
   event names in SOL; field hints (`sol-hints`) for completion, notes and parameter values.
-- **Phase 5, still open** (numbers from the replay-stream editor design):
-  - 5.1 controls inside menu items (a duration or value field whose effect the preview shows before Enter writes it);
-  - 5.2 items computed from the clicked element: "Only where `<field>` `<op>` `<value>`" (the field hints have what it needs), the
-    next events (the server sends them as `next`, the UI doesn't use them), the number of sessions on the same path;
-  - 5.4 recipes in the element menus and "Save the last edit as a recipe". **Done 2026-12-22** (branch `sol-recipes-menu`,
-    `docs/superpowers/specs/2026-12-22-sol-recipes-menu-design.md`), with 5.2's field filter as "Keep only entities where…".
-    Deferred:
-    - a recipe writes a number quoted when the field hints don't know the field or say `mixed`;
-    - `appliesTo: run` is offered nowhere until the run menu exists;
-    - `set`, `replace` and `filter` by tag after a `match split` followed by `match` hit the wrong pieces or throw (older than
-      this work);
-    - `replace … dims` uses the tag bounds from before the replacement;
-    - inserting through an empty `after(X)` leaves `SEQ` short;
-    - an event name with characters outside ASCII needs quotes after `collapse`;
-    - saved recipes that use `PREFIX` or `SUFFIX` aren't disabled after a later `combine`;
-    - `replace before(B)` after a `match split` followed by `match` throws, like `after(B)`;
-    - keep-only recipes stay offered on a step an earlier line emptied (the count shows 0);
-    - entities a later `filter` removed appear as empty rows in the preview;
-  - 5.6 timeline editing (cut, trim, copy, paste, duplicate, remove). Needs a settable pace for synthetic events by name first
-    (phase 2 minor below);
-  - the run menu (shift-click), "Pin as example" and "Drop this path" (SOL has no "not this path" form);
-  - left over from the first part: saving parameter values with a stream and field hints for topic SOL (non-goals there), and
-    suggestions for a parameter in `between`.
+- **Phase 5: done 2026-12-23** (branch `sol-editor-remaining`; first parts 2026-12-22): value fields with a live effect, next
+  events and path counts in the menus, recipes, the run menu, pinned entities, "Drop this path", timeline editing (cut, trim,
+  remove, repeat, copy, paste, move), the Number or Text choice for a value of unknown type; in the engine, tags kept per
+  piece (`set`/`replace`/`filter`/`collapse` after `match split` + `match`), `replace … dims` bounds, `SEQ` after an
+  insertion, and `set <name>.pace` on events a `replace` put in. See `docs/stream-timeline.md` "Working on the preview".
+  Still open:
+  - an event name with characters outside ASCII needs quotes after `collapse`;
+  - saved recipes that use `PREFIX` or `SUFFIX` aren't disabled after a later `combine`;
+  - keep-only recipes stay offered on a step an earlier line emptied (the count shows 0);
+  - entities a later `filter` removed appear as empty rows in the preview;
+  - saving parameter values with a stream and field hints for topic SOL (non-goals of the first part), and suggestions for a
+    parameter in `between`;
+  - timeline edits work on whole steps, not on part of one, and nothing can be pasted next to an optional step.
 
 ## Deferred minors — phase 2
 
@@ -80,7 +70,6 @@ SOL language:
 - `set A[x].y = 1` → NumberFormatException in `SolEngine.parseSlice` (500).
 - Quantifier `{3,1}` is not validated.
 - `replace A with A[-1]` is rejected though documented (pre-existing).
-- Synthetic event pace only settable through an indexed target (`set A[1].pace`); `set P.pace` / dims on a replaced tag silently no-op.
 - `SolResult.matched()` is false after `match split` (pre-existing).
 
 Replay:
@@ -229,7 +218,8 @@ Gaps, most important first, each with the direction we are looking at:
    outcome icons. Ours: a flat list where every row shows the same ~24% here. Direction:
    decide what the percentage means (share of sequences in which the step is non-empty)
    and lay the list out as a chain; focus = highlight in Examples/Sunburst.
-6. **Left-panel tools.** Partly done (2026-12-22): completion now knows each event's fields and values. Missing: Events and Dimensions sub-tabs (catalog of event names
+6. **Left-panel tools. Done 2026-12-23** (Events, Fields and History tabs, Shuffle, colour by event, path details; view options
+   stay in the result toolbar). Text below is the analysis that led to it. Missing then: Events and Dimensions sub-tabs (catalog of event names
    and fields, which the UI already fetches for completion), Add recipe (phase 5), Shuffle
    sample (needs 1d), query history (Motif's clock icon), a View options side panel
    (colour by events or tags, alignment, path details).

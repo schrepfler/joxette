@@ -24,6 +24,10 @@ export interface PreviewFooterProps {
   onRetry?: () => void
   /** Rows mode: the piece rows and the entities they belong to, said before the totals (which count entities). */
   pieces?: { pieces: number; entities: number }
+  /** The entities are scanned in a shuffled order. */
+  shuffled?: boolean
+  /** Another (true) shuffled order, or back to the order by id. */
+  onShuffle?(on: boolean): void
   /** Only the Speed control: the Table tab has its own status line. */
   speedOnly?: boolean
 }
@@ -41,7 +45,7 @@ export function previewStatus(result: SolBatchResult, rowCount: number, atEnd: b
     + `${compactDuration(result.originalTotalMs)} → ${compactDuration(result.replayedTotalMs)} (×${speed})`
 }
 
-export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry, pieces, speedOnly = false }: PreviewFooterProps) {
+export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending, unmatched, onUnmatched, onKeepScanning, moreError, onRetry, pieces, speedOnly = false, shuffled = false, onShuffle }: PreviewFooterProps) {
   return (
     <div aria-busy={pending} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--ink-secondary)', opacity: pending ? 0.6 : 1 }}>
       {!speedOnly && result && <span data-testid="preview-status">{previewStatus(result, rowCount, atEnd, speed, pieces)}</span>}
@@ -54,13 +58,19 @@ export function PreviewFooter({ result, rowCount, atEnd, speed, onSpeed, pending
           <button type="button" style={{ ...btn, ...btnCompact }} onClick={onRetry}>Retry</button>
         </span>
       )}
+      {onShuffle && (
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
+          <button type="button" style={btnCompact} title="Look at other entities first" onClick={() => onShuffle(true)}>Shuffle</button>
+          {shuffled && <button type="button" style={btnCompact} title="Back to the order by id" onClick={() => onShuffle(false)}>In order</button>}
+        </span>
+      )}
       {!speedOnly && (
-        <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+        <label style={{ marginLeft: onShuffle ? undefined : 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
           <input type="checkbox" checked={unmatched} onChange={(e) => onUnmatched(e.target.checked)} />
           Include unmatched
         </label>
       )}
-      <label style={speedOnly ? { marginLeft: 'auto' } : undefined}>
+      <label style={speedOnly && !onShuffle ? { marginLeft: 'auto' } : undefined}>
         Speed{' '}
         <select value={speed} onChange={(e) => onSpeed(Number(e.target.value))}>
           {SPEEDS.map((s) => <option key={s} value={s}>{`×${s}`}</option>)}

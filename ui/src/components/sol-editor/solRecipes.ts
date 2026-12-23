@@ -64,15 +64,15 @@ export function recipeLabel(recipe: SolRecipe, query: string, click: RecipeClick
 const isSplit = (st: Statement) => st.keyword === 'match' && st.toks[1]?.text === 'split'
 
 /** Whether another element of `el`'s pattern goes by `name`, so that the name may not mean `el`. */
-function isShared(query: string, el: ElementRef, name: string, renamed: ReadonlyMap<number, string>): boolean {
+export function isShared(query: string, el: ElementRef, name: string, renamed: ReadonlyMap<number, string>): boolean {
   const pattern = patternsOf(query).find((p) => p.some((pe) => holds(pe, el)))
   return !!pattern?.some((pe) => !holds(pe, el) && (renamed.get(pe.start) ?? boundName(pe)) === name)
 }
 
-const sharedReason = (name: string) => `Another step is also named ${name}; rename one first`
+export const sharedReason = (name: string) => `Another step is also named ${name}; rename one first`
 
 /** Why the clicked step itself can't be referred to by its name. */
-function unnameable(query: string, target: Target): string | null {
+export function unnameable(query: string, target: Target): string | null {
   if (typeof target === 'string') return null
   const pe = patternsOf(query).flat().find((e) => holds(e, target))
   if (!pe) return null
@@ -83,7 +83,7 @@ function unnameable(query: string, target: Target): string | null {
 }
 
 /** Why the step `target` can't be referred to by a line appended to the query. */
-function lostStep(query: string, target: Target): string | null {
+export function lostStep(query: string, target: Target): string | null {
   const sts = statements(query, scanSol(query))
   // the last `match` with the step; PREFIX and SUFFIX are the last one's
   const at = sts.reduce((found, st, i) => (st.keyword === 'match' && (typeof target === 'string'
@@ -91,10 +91,7 @@ function lostStep(query: string, target: Target): string | null {
   if (at < 0) return NO_POSITION_REASON
   if (isSplit(sts[at])) return 'match split leaves no steps to use'
   const later = sts.slice(at + 1).find((st) => st.keyword === 'match' || st.keyword === 'combine')
-  if (later) return `A later ${isSplit(later) ? 'match split' : later.keyword} removes this step`
-  // the tags of a later match are one piece's, applied to every piece
-  const joins = sts.slice(0, at).filter((st) => isSplit(st) || st.keyword === 'combine')
-  return joins.length > 0 && isSplit(joins.at(-1)!) ? 'The pieces of match split have no steps of their own' : null
+  return later ? `A later ${isSplit(later) ? 'match split' : later.keyword} removes this step` : null
 }
 
 /**

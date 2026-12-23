@@ -5,7 +5,7 @@ import type { ElementRef, SolEdit, TextChange, TimingScope } from './solEdits'
 
 /** What was clicked: the step (or PREFIX / SUFFIX), and the event of a chip. */
 export interface RecipeClick {
-  place: 'tag' | 'gap' | 'prefix' | 'suffix' | 'row'
+  place: 'tag' | 'gap' | 'prefix' | 'suffix' | 'row' | 'run'
   target: ElementRef | 'PREFIX' | 'SUFFIX' | null
   event: string | null
 }
@@ -24,12 +24,14 @@ export type MenuAction =
   /** A recipe with blanks to fill, and what it was picked on. */
   | { type: 'recipe'; recipe: SolRecipe; click: RecipeClick }
   | { type: 'manage-recipes' }
+  /** Keeps the entity's row above the others, or lets it go. */
+  | { type: 'pin'; entityId: string; on: boolean }
   /** `row`: the laid row the menu opened on; `example`: the example it shows. */
   | { type: 'show-in'; tab: 'barcode' | 'paths'; element: number | null; row: number; example: number; segment: number }
 export interface MenuItem {
   id: string
   label: string
-  group: 'view' | 'sol' | 'recipe'
+  group: 'view' | 'next' | 'sol' | 'recipe'
   /** A recipe somebody saved, not a built-in one. */
   saved?: boolean
   preview?: string

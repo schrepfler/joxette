@@ -6,7 +6,7 @@ import type { LayoutMode, SplitView } from '../stream/sequenceLayout'
 import type { PathsChart } from '../stream/SunburstCanvas'
 
 /** The editor's query object as it lives in the URL (`sol`, `speed`, `unmatched`, `tab`, `example`, `pages`, `layout`, `chart`, `marks`, `split`,
- * `group`, `measure`). */
+ * `group`, `measure`, `sample`, `pin`, `colour`). */
 export type EditorUrlState = {
   sol?: string
   speed: number
@@ -27,7 +27,17 @@ export type EditorUrlState = {
   group?: string
   /** The Table tab's measure field; absent = none. */
   measure?: string
+  /** The order entities are scanned in: a number of a shuffle; absent = by id. */
+  sample?: number
+  /** Entities whose rows stay on top, in order. */
+  pins: string[]
+  /** What colours the events: their step's tag (default) or their own name. */
+  colour: ChipColour
 }
+
+export type ChipColour = 'tags' | 'events'
+/** The most entities kept on top. */
+export const MAX_PINS = 10
 
 export type SeqMarks = 'bars' | 'markers'
 
@@ -39,7 +49,8 @@ export const MAX_RESTORED_PAGES = 20
 const TABS: readonly ResultTab[] = ['examples', 'paths', 'barcode', 'table']
 const LAYOUTS: readonly LayoutMode[] = ['full', 'fold', 'align', 'both']
 const SPLITS: readonly SplitView[] = ['off', 'dividers', 'rows']
-const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart', 'marks', 'split', 'group', 'measure'] as const
+const KEYS = ['sol', 'speed', 'unmatched', 'tab', 'example', 'pages', 'layout', 'chart', 'marks', 'split', 'group', 'measure',
+  'sample', 'pin', 'colour'] as const
 
 export function parseEditorSearch(search: string): EditorUrlState {
   const p = new URLSearchParams(search)
@@ -53,6 +64,7 @@ export function parseEditorSearch(search: string): EditorUrlState {
   const split = p.get('split')
   const group = p.get('group')
   const measure = p.get('measure')
+  const sample = Number(p.get('sample'))
   return {
     ...(sol ? { sol } : {}),
     speed: p.has('speed') && Number.isFinite(speed) && speed > 0 ? speed : 1,
@@ -67,6 +79,10 @@ export function parseEditorSearch(search: string): EditorUrlState {
     split: SPLITS.includes(split as SplitView) ? (split as SplitView) : 'dividers',
     ...(group ? { group } : {}),
     ...(measure ? { measure } : {}),
+    // the server's int
+    ...(Number.isInteger(sample) && sample > 0 && sample < 2 ** 31 ? { sample } : {}),
+    pins: [...new Set(p.getAll('pin').filter((id) => id !== ''))].slice(0, MAX_PINS),
+    colour: p.get('colour') === 'events' ? 'events' : 'tags',
   }
 }
 
@@ -90,6 +106,9 @@ export function applyEditorSearch(search: string, s: EditorUrlState): { search: 
     if (s.split !== 'dividers') p.set('split', s.split)
     if (s.group) p.set('group', s.group)
     if (s.measure) p.set('measure', s.measure)
+    if (s.sample !== undefined) p.set('sample', String(s.sample))
+    for (const id of s.pins) p.append('pin', id)
+    if (s.colour !== 'tags') p.set('colour', s.colour)
     const q = p.toString()
     return q ? `?${q}` : ''
   }

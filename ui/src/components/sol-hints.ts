@@ -346,9 +346,19 @@ function isSolNumber(text: string): boolean {
   return text.startsWith('-') ? Number.isSafeInteger(Number(text)) : BigInt(text) <= MAX_LONG
 }
 
+const kindOf = (hints: SolHints | undefined, events: string[] | null, field: string) =>
+  hints && mergedFields(eventsNamed(hints, events)).find((f) => f.name === field)?.kind
+
+/** Whether `typed` reads as a number while the hints can't say if `field` holds numbers. A leading 0 means a text. */
+export function mayBeNumber(hints: SolHints | undefined, events: string[] | null, field: string, typed: string): boolean {
+  const kind = kindOf(hints, events, field)
+  const text = typed.trim()
+  return (!kind || kind === 'mixed') && isSolNumber(text) && !/^-?0\d/.test(text)
+}
+
 /** `typed` as SOL: a number or a boolean when the hints say the field is one and it reads as one, else a text. */
 export function valueText(hints: SolHints | undefined, events: string[] | null, field: string, typed: string): string {
-  const kind = hints && mergedFields(eventsNamed(hints, events)).find((f) => f.name === field)?.kind
+  const kind = kindOf(hints, events, field)
   const text = typed.trim()
   if (kind === 'number') {
     // kept as typed where SOL reads it: an integer past 2^53 would be rounded on the way

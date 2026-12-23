@@ -11,20 +11,23 @@ import { SolEditor, type SolEditorHandle } from '../SolEditor'
 import { ModalDialog } from '../ModalDialog'
 import { useToast } from '../Toast'
 import { fmtUtcInstant } from '../../lib/utcInstant'
-import { buildTagColors, extractPatternTags } from '../sol-colors'
-import { SequenceCanvas, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
+import { buildTagColors, extractPatternTags, SOL_TAG_PALETTE } from '../sol-colors'
+import { SequenceCanvas, type SeqChip, type SequenceCanvasHandle } from '../stream/SequenceCanvas'
 import { SunburstCanvas, type PathsChart } from '../stream/SunburstCanvas'
 import { remapRow, rowPlan, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView, type SplitView, type StepHighlight } from '../stream/sequenceLayout'
 import { MAX_RINGS, findPath, revealNode } from '../stream/sunburstLayout'
 import { MAX_COLUMNS } from '../stream/pathsTree'
 import '../stream/stream.css'
+import { EditorSideTabs } from './EditorSideTabs'
 import { ElementMenu } from './ElementMenu'
-import { isStale, menuItems, nodeForSegment, type MenuContext, type SunMenuItem } from './elementMenus'
+import { isStale, menuItems, nodeForSegment, runMenuItems, type MenuContext, type SunMenuItem } from './elementMenus'
 import { findStep, followStep, stepKey } from './followStep'
 import { ManageRecipesDialog } from './ManageRecipesDialog'
 import { applyChanges, type RecipeClick } from './menuShared'
+import { PathDetails } from './PathDetails'
 import { ParametersPanel } from './ParametersPanel'
 import { PreviewFooter } from './PreviewFooter'
+import { addToHistory, clearHistory, HISTORY_AFTER_MS, readHistory } from './queryHistory'
 import { draftOf, type RecipeDraft } from './recipeDraft'
 import { RecipePanel } from './RecipePanel'
 import { SaveRecipeDialog } from './SaveRecipeDialog'
@@ -39,9 +42,10 @@ import { pathOf, sunburstMenuItems } from './sunburstMenus'
 import { GroupPickers, GroupsPanel, HIGHLIGHT_OFF } from './TableTab'
 import { numberText } from './groupRows'
 import { TimingPanel } from './TimingPanel'
+import { usePinned } from './usePinned'
 import { useSolGroups } from './useSolGroups'
 import { useStreamPreview } from './useStreamPreview'
-import { applyEditorSearch, parseEditorSearch, useEditorUrlState, type SeqMarks } from './editorUrlState'
+import { applyEditorSearch, parseEditorSearch, useEditorUrlState, MAX_PINS, type ChipColour, type SeqMarks } from './editorUrlState'
 import { btn, btnCompact } from './buttonStyles'
 
 export const SAVE_TO_REPLAY = 'Save the stream to replay it'
@@ -151,6 +155,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   /** The session panel shows every example merged (else the URL's `example`, else the default row). */
   const [mergedSession, setMergedSession] = useState(false)
   const [menu, setMenu] = useState<{ el: SeqElement; anchor: DOMRect } | null>(null)
+  /** Events of one row selected together, and the laid rows they were selected in. */
+  const [runAt, setRunAt] = useState<{ els: SeqChip[]; plan: RowRef[] } | null>(null)
   /** `element` is the target's pattern element number, used to find it again in a newer result. */
   const [timing, setTiming] = useState<{
     target: ElementRef | 'PREFIX' | 'SUFFIX'; element: number | null; scope: TimingScope; rule?: TimingRule['kind']
@@ -254,12 +260,16 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const baseline = savedStream ? savedStream.sol ?? '' : defaultText
   /** The `sol` waiting for its debounce: written at once when the editor goes or the page is hidden. */
   const pendingSol = useRef<string | null>(null)
+  /** The text a session's own timeline was edited from: that change keeps the session it was made on. */
+  const keepSessionFrom = useRef<string | null>(null)
   useEffect(() => {
     if (text === null) return
     // null → first text (a new stream's generated query) is the start, not an edit: a linked `example` stays
     const changed = writtenText.current !== null && writtenText.current !== text
+    const kept = changed && keepSessionFrom.current === writtenText.current
+    if (changed) keepSessionFrom.current = null
     writtenText.current = text
-    if (changed) setUrl((s) => (s.example === undefined ? s : { ...s, example: undefined }))
+    if (changed && !kept) setUrl((s) => (s.example === undefined ? s : { ...s, example: undefined }))
     const sol = baseline !== null && text === baseline ? '' : text
     pendingSol.current = sol
     const t = setTimeout(() => {
@@ -294,19 +304,23 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const preview = useStreamPreview({
     entityType, query, speed, includeUnmatched: url.unmatched,
     from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
-    params: values, enabled: true, hold: invalid, unasked,
+    sample: url.sample, params: values, enabled: true, hold: invalid, unasked,
   })
-  const { resultQuery, pending, error, errorQuery, moreError, runNow } = preview
+  const { pending, error, errorQuery, moreError, runNow } = preview
+  /** What the smaller questions beside the preview look at: the same window, values and order. */
+  const scan = {
+    entityType, params: preview.debouncedParams, speed, from: source?.from ?? undefined, to: source?.to ?? undefined,
+    messageTypes: source?.messageTypes ?? undefined, sample: url.sample,
+  }
   // Every loaded page's rows under the last page's totals: row indices stay stable as pages are appended.
-  const result = useMemo(
-    () => preview.result ? { ...preview.result, examples: preview.rows } : null, [preview.result, preview.rows])
+  const { result, resultQuery, base } = usePinned(preview, scan, url.pins)
   const examples = result?.examples
 
   // ---- the Table tab: its own scan, only while it is open ----
   const onTable = tab === 'table'
   const answered = useSolGroups({
     entityType, query: preview.debouncedQuery, params: preview.debouncedParams, speed,
-    from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
+    from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined, sample: url.sample,
     groupBy: url.group, measure: url.measure, enabled: onTable && preview.debouncedQuery !== unasked,
   })
   // a parameter problem of older text or values is moot, as in the preview
@@ -354,6 +368,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (invalid) return
     setUntouched(false)
     if (query.trim() !== '' && !newer) groups.reload()
+    setHistory(addToHistory(entityType, query))
     runNow()
   }
 
@@ -369,6 +384,15 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   /** Bumped when Table stops a restore, whose end then doesn't count: `restoring` holds until the rest is loaded. */
   const restoreRun = useRef(0)
   const { pagesLoaded, restore, stopRestore } = preview
+
+  // ---- the queries tried before ----
+  const [history, setHistory] = useState(() => readHistory(entityType))
+  const worked = !untouched && !pending && !newer && error === null && pagesLoaded > 0
+  useEffect(() => {
+    if (!worked) return
+    const t = setTimeout(() => setHistory(addToHistory(entityType, query)), HISTORY_AFTER_MS)
+    return () => clearTimeout(t)
+  }, [worked, query, entityType])
   useEffect(() => {
     if (!restoring || pagesLoaded < 1) return
     // the Table tab shows no rows: they are restored (or the rest of them) when another tab opens
@@ -424,7 +448,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   // always loads, and starts the count again, as does the button or a new query object.
   // keyed on the text and values the preview runs (after their debounce): typing and undoing a character is no new query object
   const autoKey = JSON.stringify([entityType, requestKey, speed, url.unmatched, source?.from ?? null,
-    source?.to ?? null, source?.messageTypes ?? null])
+    source?.to ?? null, source?.messageTypes ?? null, url.sample ?? null])
   const autoCount = useRef({ key: autoKey, n: 1 })
   const [autoStopped, setAutoStopped] = useState<string | null>(null)
   if (autoCount.current.key !== autoKey) autoCount.current = { key: autoKey, n: 1 }
@@ -508,7 +532,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     if (example !== undefined) setSessionRow(example)
   }
   // A new query object (text, speed, unmatched) folds the opened edges again, like it clears `example`.
-  const edgeKey = JSON.stringify([text, speed, url.unmatched])
+  const edgeKey = JSON.stringify([text, speed, url.unmatched, url.sample])
   const shownEdgeKey = useRef(edgeKey)
   useEffect(() => {
     if (shownEdgeKey.current === edgeKey) return
@@ -518,31 +542,45 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
   const setChart = (chart: PathsChart) => setUrl((s) => (s.chart === chart ? s : { ...s, chart }))
   const setLayout = (mode: LayoutMode) => setUrl((s) => (s.layout === mode ? s : { ...s, layout: mode }))
   const setMarks = (marks: SeqMarks) => setUrl((s) => (s.marks === marks ? s : { ...s, marks }))
+  const setColour = (colour: ChipColour) => setUrl((s) => (s.colour === colour ? s : { ...s, colour }))
+  const shuffle = (on: boolean) => setUrl((s) => ({
+    ...s, sample: on ? 1 + Math.floor(Math.random() * (2 ** 31 - 2)) : undefined, example: undefined, pages: 1,
+  }))
+  const setPinned = (entityId: string, on: boolean) => setUrl((s) => ({
+    ...s, pins: on ? [...s.pins.filter((id) => id !== entityId), entityId].slice(-MAX_PINS) : s.pins.filter((id) => id !== entityId),
+  }))
   const setSplit = (split: SplitView) => setUrl((s) => (s.split === split ? s : { ...s, split }))
   const setSpeed = (v: number) => setUrl((s) => ({ ...s, speed: v, example: undefined }))
   const setUnmatched = (on: boolean) => setUrl((s) => ({ ...s, unmatched: on, example: undefined, pages: 1 }))
 
   const tagColors = useMemo(() => buildTagColors(extractPatternTags(query)), [query])
+  const typeNames = typesQuery.data
+  const eventColours = useMemo(() => {
+    if (url.colour !== 'events') return undefined
+    // the type's own list first, so that an event keeps its colour from query to query
+    const names = new Set([...(typeNames ?? []), ...eventNames(hints), ...(examples ?? []).flatMap((ex) => ex.events)])
+    return Object.fromEntries([...names].map((n, i) => [n, SOL_TAG_PALETTE[i % SOL_TAG_PALETTE.length]]))
+  }, [url.colour, typeNames, hints, examples])
   const ctx: MenuContext | null = result ? { query, resultQuery, result, entityType } : null
 
   // A new result re-numbers rows and segments: an open menu or selection would silently point at another element.
   // An open Timing panel or recipe form follows its step instead; it closes when that is gone (a form that names steps).
   // A next page appends rows (indices stay), so only the sunburst's state goes; a new query object resets the rows' too.
   const shownResult = useRef(result)
-  const { firstPage } = preview
-  const shownFirstPage = useRef(firstPage)
+  const shownBase = useRef(base)
   useEffect(() => {
     const prev = shownResult.current
     if (prev === result) return
     shownResult.current = result
     // not judged by the rows: a page can come without any
-    const appended = firstPage !== null && shownFirstPage.current === firstPage
-    shownFirstPage.current = firstPage
+    const appended = base !== null && shownBase.current === base
+    shownBase.current = base
     setSunMenu(null)
     // An appended page rebuilds the tree: the filter follows its node by path, and goes when the path is pruned away.
     setPathFilter((f) => f === null || !appended || !prev ? null : samePath(prev.sunburst[view], f, result!.sunburst[view]))
     if (!appended) {
       setMenu(null)
+      setRunAt(null)
       setSelectedRaw(null)
       setMergedSession(false)
       setHighlight(null)
@@ -634,6 +672,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     },
     onSuccess: (s) => {
       const created = savedStream === null
+      setHistory(addToHistory(entityType, query))
       // The saved text is the new baseline: the URL's `sol` goes.
       setSavedStream({ ...s, sol: s.sol ?? query })
       void qc.invalidateQueries({ queryKey: ['streams'] })
@@ -667,10 +706,17 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
     const to = remapRow(selectedAt.plan, plan, selectedAt.el.row)
     return to === null ? null : { ...selectedAt.el, row: to }
   }, [selectedAt, plan])
+  // a relayout (a filter, the other view, split rows) ends the run
+  const runEls = runAt?.plan === plan ? runAt.els : undefined
+  const onRun = (els: SeqChip[] | null) => setRunAt(els ? { els, plan } : null)
+  const inRun = (el: SeqElement) => (runEls?.length ?? 0) > 1 && el.kind === 'chip'
+    && runEls!.some((c) => c.row === el.row && c.index === el.index && c.recorded === el.recorded)
   const items: SunMenuItem[] = sunMenu && ctx
     ? sunburstMenuItems(sunMenu.id, ctx, view, sunFocus)
+    : menu && ctx && inRun(menu.el)
+    ? runMenuItems(runEls!, ctx, plan, recipes)
     : menu && ctx
-    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges, rows: plan }, recipes).map((i): SunMenuItem => {
+    ? menuItems(menu.el, ctx, folded, { mode: url.layout, openEdges, rows: plan, pins: url.pins }, recipes).map((i): SunMenuItem => {
       if (i.action.type !== 'replay-entity') return i
       if (boundEntity !== null && i.action.entityId !== boundEntity) return { ...i, disabledReason: boundReason(boundEntity) }
       return replayBlocked ? { ...i, disabledReason: SAVE_TO_REPLAY } : i
@@ -759,6 +805,9 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           // the click's offsets are the shown result's, which may be of an older text
           setRecipeForm({ recipe: a.recipe, click: a.click, at: resultQuery ?? query, serial: ++recipeSerial.current })
         }
+        break
+      case 'pin':
+        setPinned(a.entityId, a.on)
         break
       case 'manage-recipes':
         afterMenu.current = () => setManaging(true)
@@ -866,7 +915,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           {timing && (
             <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.element ?? timing.target.sourceStart}`}
-              target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule}
+              target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule} scan={scan}
               onApply={(edit) => {
                 const { target } = timing
                 const place = typeof target === 'string' ? target === 'PREFIX' ? 'prefix' : 'suffix' : target.kind
@@ -877,10 +926,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           {recipeForm && (
             <RecipePanel key={recipeForm.serial} recipe={recipeForm.recipe} click={recipeForm.click} query={query} hints={hints}
-              scan={{
-                entityType, params: preview.debouncedParams, speed,
-                from: source?.from ?? undefined, to: source?.to ?? undefined, messageTypes: source?.messageTypes ?? undefined,
-              }}
+              scan={scan}
               stale={recipeForm.at !== query}
               onAdd={(edit) => {
                 const { click, at } = recipeForm
@@ -890,6 +936,11 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               }}
               onCancel={() => setRecipeForm(null)} />
           )}
+          {text !== null && (
+          <EditorSideTabs query={query} hints={hints} events={typesQuery.data ?? []} history={history}
+            onClearHistory={() => { clearHistory(entityType); setHistory([]) }}
+            onInsert={(make) => editorRef.current?.insert(make)}
+            onRestore={(q) => editorRef.current?.apply([{ from: 0, to: query.length, insert: q }])}>
           {ctx && (
             <div style={{ opacity: notCurrent ? 0.6 : 1 }}>
               <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
@@ -902,6 +953,8 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                 }} />
             </div>
           )}
+          </EditorSideTabs>
+          )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minHeight: 0, minWidth: 0 }}>
@@ -912,7 +965,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
           )}
           <ResultTabs tab={tab} view={view} showView={!onTable && !(tab === 'paths' && bothEmpty)}
             layout={url.layout} onLayout={setLayout} showLayout={showsRows}
-            marks={url.marks} onMarks={setMarks} split={url.split} onSplit={setSplit} showSplit={hasPieces}
+            marks={url.marks} onMarks={setMarks} colour={url.colour} onColour={setColour} split={url.split} onSplit={setSplit} showSplit={hasPieces}
             onView={(v) => { setView(v); setPathFilter(null); setSunSelected(null); setSunFocus(0); setSelected(null) }}
             onTab={(t) => { setTab(t); setSelected(null) }}
             tools={onTable && (
@@ -934,15 +987,27 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
                   setSunMenu({ id, anchor })
                 }} emptyText={sunEmptyText} />
             )}
+            {tab === 'paths' && sunSelected !== null && <PathDetails root={tree} node={sunSelected} />}
             {showsRows && rows !== undefined && filterName !== null && (
               <div data-testid="example-filter" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)' }}>
                 {`${rows.length} of ${result?.examples.length ?? 0} examples pass through ${filterName} · `}
                 <button type="button" style={btnCompact} onClick={() => setPathFilter(null)}>Show all</button>
               </div>
             )}
+            {showsRows && runEls && runEls.length > 1 && (
+              <div role="status" data-testid="event-run" style={{ ...hint, padding: '4px 8px', borderBottom: '1px solid var(--rule)', display: 'flex', gap: 8, alignItems: 'center' }}>
+                {`${runEls.length} events selected`}
+                <button type="button" style={btnCompact} onClick={(e) => {
+                  returnTo.current = { el: runEls[0] }
+                  afterMenu.current = null
+                  setMenu({ el: runEls[0], anchor: e.currentTarget.getBoundingClientRect() })
+                }}>Use these events…</button>
+                <button type="button" style={btnCompact} onClick={() => setRunAt(null)}>Clear</button>
+              </div>
+            )}
             {showsRows && (
               <SequenceCanvas rows={rows} handleRef={canvasRef} examples={result?.examples ?? []} tagColors={tagColors} folded={folded}
-                dimmed={notCurrent} selected={selected} onSelect={setSelected} view={view}
+                dimmed={notCurrent} selected={selected} onSelect={setSelected} run={runEls} onRun={onRun} eventColours={eventColours} pins={url.pins} view={view}
                 density={tab === 'barcode' ? 'barcode' : 'chips'} highlight={highlight}
                 mode={url.layout} openEdges={openEdges} marks={url.marks} split={split}
                 onReachEnd={onReachEnd} onScrollTop={onScrollTop}
@@ -958,14 +1023,17 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
             <div style={{ maxHeight: '45%', overflow: 'auto', flexShrink: 0 }}>
               <SessionPanel examples={result.examples} tagColors={tagColors} speed={speed} dimmed={ctx !== null && (isStale(ctx) || newer || invalid)}
                 row={sessionRow ?? Math.max(0, result.examples.findIndex((ex) => ex.sources.some((s) => s !== null)))}
-                onRow={setSessionRow} />
+                onRow={setSessionRow}
+                edit={ctx === null || invalid ? undefined : { ctx, onEdit: (edit) => { keepSessionFrom.current = text; applyEdit(edit) },
+                  onUndo: () => { keepSessionFrom.current = text; editorRef.current?.undo() } }} />
             </div>
           )}
           <PreviewFooter result={result} rowCount={rowCount}
             atEnd={result !== null && !hasMore && !pending && !fetchingMore && error === null}
             speed={speed} onSpeed={setSpeed} pending={pending} unmatched={url.unmatched} onUnmatched={setUnmatched}
             onKeepScanning={keepScanning} pieces={pieceCount}
-            moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} speedOnly={onTable} />
+            moreError={moreError?.message ?? null} onRetry={moreError ? retryMore : undefined} speedOnly={onTable}
+            shuffled={url.sample !== undefined} onShuffle={shuffle} />
         </div>
       </div>
 

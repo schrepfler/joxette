@@ -27,6 +27,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -35,9 +37,12 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -60,8 +65,38 @@ import java.util.function.Supplier;
 @Component
 public class StreamSequenceLoader {
 
-    /** Window and message-type filter of one load: the window {@code [from, to]} is inclusive at both ends. */
-    public record LoadOptions(Instant from, Instant to, List<String> messageTypes) {
+    /**
+     * Window and message-type filter of one load: the window {@code [from, to]} is inclusive at both ends.
+     *
+     * @param sample {@code null}: pages go by {@code entity_id}. Else they go by the MD5 of the sample number and the
+     *               id, so each number gives another, repeatable order; other loads ignore it
+     */
+    public record LoadOptions(Instant from, Instant to, List<String> messageTypes, Integer sample) {
+
+        public LoadOptions(Instant from, Instant to, List<String> messageTypes) {
+            this(from, to, messageTypes, null);
+        }
+
+        /** Entity ids in the order pages go by. */
+        public Comparator<String> pageOrder() {
+            if (sample == null) return LoadOptions::compareIds;
+            return Comparator.comparing(this::rank).thenComparing(LoadOptions::compareIds);
+        }
+
+        /** What a sample orders {@code entityId} by; the same as {@link #SAMPLE_RANK} in SQL. */
+        String rank(String entityId) {
+            try {
+                return HexFormat.of().formatHex(MessageDigest.getInstance("MD5")
+                        .digest((sample + ":" + entityId).getBytes(StandardCharsets.UTF_8)));
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("MD5 unavailable", e);
+            }
+        }
+
+        /** As the catalog does: VARCHAR compares by UTF-8 bytes, i.e. by code point. */
+        private static int compareIds(String a, String b) {
+            return Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+        }
 
         public static LoadOptions of(StreamDefinition.SourceOptions s, Instant fromOverride, Instant toOverride) {
             if (s != null) {
@@ -86,11 +121,13 @@ public class StreamSequenceLoader {
      */
     public record LoadedSequence(String entityId, List<EntityRecord> records, List<Map<String, Object>> ixDims) {}
 
-    /** Whole entities in {@code entity_id} order; {@code lastEntityId} is the keyset for the next page. */
+    /** Whole entities in {@link LoadOptions#pageOrder}; {@code lastEntityId} is the keyset for the next page. */
     public record SequencePage(List<LoadedSequence> sequences, String lastEntityId, boolean hasMore) {}
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int DEFAULT_BUCKETS = 256;
+    /** What a sample orders entities by (bind: the sample number and a colon); hex, so it compares as Java does. */
+    private static final String SAMPLE_RANK = "md5(? || entity_id)";
     /** The payload as JSON, NULL when it is not UTF-8 or not JSON. */
     private static final String PAYLOAD_JSON = "TRY(decode(kafka_value)::JSON)";
     private static final String IS_OBJECT = "coalesce(json_type(" + PAYLOAD_JSON + ") = 'OBJECT', false)";
@@ -207,15 +244,28 @@ public class StreamSequenceLoader {
         String table = table(entityType);
         List<Object> binds = new ArrayList<>();
         binds.add(entityType);
+        boolean sampled = o.sample() != null;
         StringBuilder inner = new StringBuilder("SELECT DISTINCT entity_id FROM ").append(table).append(" WHERE 1=1");
         appendWindow(inner, binds, o);
-        if (afterEntityId != null) {
+        if (afterEntityId != null && !sampled) {
             inner.append(" AND entity_id > ?");
             binds.add(afterEntityId);
         }
-        inner.append(" ORDER BY entity_id LIMIT ").append(Math.max(pageSize, 0) + 1);
+        String order = "entity_id";
+        if (sampled) {
+            // ranked once per entity, not per row
+            inner.insert(0, "SELECT entity_id, " + SAMPLE_RANK + " AS sample_rank FROM (").append(')');
+            binds.add(1, o.sample() + ":");
+            if (afterEntityId != null) {
+                inner.append(" WHERE (sample_rank, entity_id) > (?, ?)");
+                binds.add(o.rank(afterEntityId));
+                binds.add(afterEntityId);
+            }
+            order = "sample_rank, entity_id";
+        }
+        inner.append(" ORDER BY ").append(order).append(" LIMIT ").append(Math.max(pageSize, 0) + 1);
         // The bucket count rides along, so a page stays two statements.
-        String sql = "SELECT entity_id, " + BUCKET_COUNT + " AS bucket_count FROM (" + inner + ") ORDER BY entity_id";
+        String sql = "SELECT entity_id, " + BUCKET_COUNT + " AS bucket_count FROM (" + inner + ") ORDER BY " + order;
         record Ids(List<String> ids, int buckets) {}
         Ids found;
         try {
@@ -236,8 +286,9 @@ public class StreamSequenceLoader {
         List<String> ids = hasMore ? found.ids().subList(0, pageSize) : found.ids();
         if (ids.isEmpty()) return new SequencePage(List.of(), null, false);
         bucketCounts.put(entityType, found.buckets());
-        return new SequencePage(rows(statements, entityType, ids, found.buckets(), false, o, plan, null).sequences(),
-                ids.getLast(), hasMore);
+        List<LoadedSequence> sequences = rows(statements, entityType, ids, found.buckets(), false, o, plan, null).sequences();
+        if (sampled) sequences = sequences.stream().sorted(Comparator.comparing(LoadedSequence::entityId, o.pageOrder())).toList();
+        return new SequencePage(sequences, ids.getLast(), hasMore);
     }
 
     /**

@@ -270,6 +270,25 @@ class StreamSequenceLoaderBatchTest {
     }
 
     @Test
+    void aSamplePagesEveryEntityOnceInItsOwnOrder() throws Exception {
+        List<String> ids = pagedFixture();
+        List<List<String>> orders = new ArrayList<>();
+        for (int sample : new int[] {1, 1, 2}) {
+            LoadOptions o = new LoadOptions(HOUR.from(), HOUR.to(), null, sample);
+            List<String> seen = new ArrayList<>();
+            SequencePage p = null;
+            do {
+                p = loader.loadPage(TYPE, o, SolFieldPlan.FULL, p == null ? null : p.lastEntityId(), 100);
+                p.sequences().forEach(s -> seen.add(s.entityId()));
+                assertThat(p.lastEntityId()).isEqualTo(seen.getLast());
+            } while (p.hasMore());
+            assertThat(seen).containsExactlyInAnyOrderElementsOf(ids).isSortedAccordingTo(o.pageOrder());
+            orders.add(seen);
+        }
+        assertThat(orders.get(0)).isEqualTo(orders.get(1)).isNotEqualTo(orders.get(2)).isNotEqualTo(ids);
+    }
+
+    @Test
     void countEntitiesCountsOnlyEntitiesWithEventsInTheWindow() throws Exception {
         pagedFixture();
 

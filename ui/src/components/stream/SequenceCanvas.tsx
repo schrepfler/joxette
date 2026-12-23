@@ -20,6 +20,10 @@ export interface SequenceCanvasProps {
   /** Pending autoquery or a stale error: drawn faded, exposed as `data-dimmed`. */
   dimmed: boolean
   selected: SeqElement | null
+  /** Events selected together, in order: chips of one row. */
+  run?: SeqChip[]
+  /** Shift-click or Shift+arrow made, changed or (null) ended a run. */
+  onRun?(run: SeqChip[] | null): void
   onSelect(e: SeqElement | null): void
   /** Right-click, Enter, Shift+F10 or the ContextMenu key; `anchor` in client coordinates. */
   onMenu(e: SeqElement, anchor: DOMRect): void
@@ -44,6 +48,10 @@ export interface SequenceCanvasProps {
   onScrollTop?: (top: number) => void
   /** How rows are laid out (default `full`); a mode that aligns scrolls to the first tags on a new result. */
   mode?: LayoutMode
+  /** Colours the events by their name instead of their step's tag. */
+  eventColours?: Record<string, SolTagColor>
+  /** The entities kept on top: their rows are marked. */
+  pins?: readonly string[]
   /** Edge folds the user opened (in every row). */
   openEdges?: ReadonlySet<SeqEdge>
   /** `markers` (default): a thin line and a label tab per tag, a hairline for the rest; `bars`: full labelled bars. */
@@ -63,6 +71,8 @@ export interface SequenceCanvasHandle {
   /** Scrolls `example`'s first laid row (rows mode: its first piece) into view; false when it isn't laid. */
   revealExample(example: number): boolean
 }
+
+export type SeqChip = Extract<SeqElement, { kind: 'chip' }>
 
 type NavKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End'
 const NAV_KEYS = new Set<string>(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'])
@@ -99,7 +109,7 @@ function toDomRect(x: number, y: number, w: number, h: number): DOMRect {
 export function SequenceCanvas(props: SequenceCanvasProps) {
   const {
     examples, tagColors, folded, dimmed, selected, view, density, rows, highlight, mode = 'full', openEdges, marks = 'markers',
-    split = 'dividers',
+    split = 'dividers', eventColours, pins,
   } = props
   const effSplit: SplitView = view === 'recorded' ? 'off' : split
   /** The field columns of the shown examples. */
@@ -109,9 +119,9 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const layout = useMemo(
     () => layoutSequences(examples, tagColors, folded, {
       view, rows, metrics: density === 'barcode' ? BARCODE_METRICS : CHIP_METRICS, mode, openEdges, split: effSplit,
-      fields: columns.shown,
+      fields: columns.shown, eventColours,
     }),
-    [examples, tagColors, folded, view, density, rows, mode, openEdges, effSplit, columns])
+    [eventColours, examples, tagColors, folded, view, density, rows, mode, openEdges, effSplit, columns])
   const m = layout.metrics
   /** Room right of the widest row for a "+k more pieces" mark. */
   const width = layout.width + (layout.rows.some(r => r.more > 0) ? MORE_W : 0)
@@ -146,6 +156,31 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   const propsRef = useRef(props)
   propsRef.current = props
   const empty = examples.length === 0
+
+  // ---- a run of events ----
+  const { run } = props
+  const runKeys = useMemo(() => new Set((run ?? []).map(elementKey)), [run])
+  /** Where the run started: its other end moves. */
+  const runAnchor = useRef<string | null>(null)
+  const chipsOf = (row: number) => (layout.rows[row]?.chips ?? []).map(c => c.el)
+  /** Selects the events from the run's start (else `from`) to `to`; events hidden in a fold between them can't be part of it. */
+  const extendRun = (from: SeqElement | null, to: SeqElement) => {
+    if (to.kind !== 'chip' || !propsRef.current.onRun) return
+    const chips = chipsOf(to.row)
+    const at = (key: string | null) => chips.findIndex(c => elementKey(c) === key)
+    let start = run?.length ? at(runAnchor.current) : -1
+    if (start < 0) start = from?.kind === 'chip' ? at(elementKey(from)) : -1
+    const end = at(elementKey(to))
+    if (start < 0) start = end
+    const els = chips.slice(Math.min(start, end), Math.max(start, end) + 1)
+    if (!els.every((e): e is SeqChip => e.kind === 'chip')) return
+    runAnchor.current = elementKey(chips[start])
+    propsRef.current.onRun(els)
+  }
+  const select = (el: SeqElement | null) => {
+    propsRef.current.onRun?.(null)
+    propsRef.current.onSelect(el)
+  }
 
   // A focus that no longer exists in the layout (new result, refolded) is dropped.
   const focusValid = focus !== null && elementOrder(layout, focus.row).some(e => elementKey(e) === elementKey(focus))
@@ -364,7 +399,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       const textY = m.labels ? y0 + m.chipTop + m.chipH / 2 : y0 + m.rowH / 2
       ctx.fillStyle = colors.muted
       ctx.font = m.labels ? `11px ${mono}` : `9px ${mono}`
-      ctx.fillText(fit(ctx, row.entityId, m.headerW - 12), 6, textY)
+      ctx.fillText(fit(ctx, pins?.includes(row.entityId) ? `▲ ${row.entityId}` : row.entityId, m.headerW - 12), 6, textY)
       // Field cells: the value as text, cut with … to the column.
       ctx.fillStyle = colors.text
       ctx.font = m.labels ? `10px ${mono}` : `9px ${mono}`
@@ -377,7 +412,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
       ctx.fillRect(0, snap(y0 + m.rowH - 1, dpr), stageW, 1)
     }
     ctx.globalAlpha = 1
-  }, [layout, examples, m, hw, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks])
+  }, [layout, examples, m, hw, highlight, scroll, size.dpr, stageW, stageH, theme, dimmed, firstRow, lastRow, marks, pins])
 
   /** An element's rectangle in viewport coordinates (the header column does not scroll sideways). */
   const viewRect = useCallback((e: SeqElement) => {
@@ -399,7 +434,15 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         octx.strokeRect(r.x + width / 2, r.y + width / 2, r.w - width, r.h - width)
       }
       if (hover?.el) outline(hover.el, colors.muted, 1, [])
-      if (selected) outline(selected, colors.accent, 2, [])
+      if (selected && !run?.length) outline(selected, colors.accent, 2, [])
+      if (run?.length) {
+        const a = viewRect(run[0])
+        const b = viewRect(run[run.length - 1])
+        octx.strokeStyle = colors.accent
+        octx.lineWidth = 2
+        octx.setLineDash([])
+        octx.strokeRect(a.x + 1, a.y + 1, b.x + b.w - a.x - 2, a.h - 2)
+      }
       if (listFocused && current) outline(current, colors.accent, 2, [4, 2])
       octx.setLineDash([])
     }
@@ -416,7 +459,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     tip.style.transform = hover.x > stageW * 0.6
       ? `translate(${hover.x - 12}px, ${y}px) translateX(-100%)`
       : `translate(${hover.x + 12}px, ${y}px)`
-  }, [hover, selected, current, listFocused, layout, examples, viewRect, theme, stageW, stageH])
+  }, [hover, selected, run, current, listFocused, layout, examples, viewRect, theme, stageW, stageH])
 
   // ---- pointer -----------------------------------------------------------------------------------
   const pick = (e: { clientX: number; clientY: number }): SeqElement | null => {
@@ -471,7 +514,20 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
   }
 
   const onItemKeyDown = (ev: React.KeyboardEvent<HTMLButtonElement>, el: SeqElement) => {
-    if (NAV_KEYS.has(ev.key)) {
+    const by = ev.key === 'ArrowRight' ? 1 : ev.key === 'ArrowLeft' ? -1 : 0
+    if (ev.shiftKey && by !== 0 && el.kind === 'chip' && propsRef.current.onRun) {
+      ev.preventDefault()
+      const chips = chipsOf(el.row)
+      const next = chips[chips.findIndex(c => elementKey(c) === elementKey(el)) + by]
+      if (next?.kind !== 'chip') return
+      extendRun(el, next)
+      pendingFocus.current = elementKey(next)
+      setFocus(next)
+      scrollIntoView(next)
+    } else if (ev.key === 'Escape' && run?.length) {
+      ev.preventDefault()
+      propsRef.current.onRun?.(null)
+    } else if (NAV_KEYS.has(ev.key)) {
       ev.preventDefault()
       const next = moveFocus(layout, el, ev.key as NavKey)
       pendingFocus.current = elementKey(next)
@@ -536,7 +592,10 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     for (let r = firstRow; r <= lastRow; r++) posSet.add(r)
     if (current && current.row >= 0 && current.row < layout.rows.length) posSet.add(current.row)
     for (const p of [...posSet].sort((a, b) => a - b)) {
-      for (const el of elementOrder(layout, p)) rendered.push({ el, label: labelOf(layout, examples, el) })
+      for (const el of elementOrder(layout, p)) {
+        const pinned = el.kind === 'row' && pins?.includes(layout.rows[p].entityId)
+        rendered.push({ el, label: labelOf(layout, examples, el) + (pinned ? ', pinned' : '') })
+      }
     }
   }
   const tabbableKey = current && rendered.some(i => elementKey(i.el) === elementKey(current))
@@ -581,7 +640,11 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
                 <canvas ref={baseRef} className="sv-canvas" data-testid="sequence-canvas" aria-hidden="true"
                   data-rows={String(layout.rows.length)} data-align-x={layout.alignX ?? undefined} data-first-row={String(firstRow)} data-last-row={String(lastRow)}
                   data-marks={marks} data-tab-count={String(tabCount)}
-                  onClick={e => propsRef.current.onSelect(pick(e))}
+                  onClick={e => {
+                    const el = pick(e)
+                    if (e.shiftKey && el?.kind === 'chip' && propsRef.current.onRun) extendRun(selected ?? current, el)
+                    else select(el)
+                  }}
                   onContextMenu={e => {
                     e.preventDefault()
                     const el = pick(e)
@@ -607,7 +670,8 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
                     aria-current={key === selectedKey ? 'true' : undefined}
                     tabIndex={key === tabbableKey ? 0 : -1}
                     onFocus={() => { if (!current || elementKey(current) !== key) setFocus(el) }}
-                    onClick={() => propsRef.current.onSelect(el)}
+                    aria-describedby={runKeys.has(key) ? `${tipId}-run` : undefined}
+                    onClick={e => { if (e.shiftKey && el.kind === 'chip' && propsRef.current.onRun) extendRun(selected, el); else select(el) }}
                     onKeyDown={ev => onItemKeyDown(ev, el)}
                     onContextMenu={ev => {
                       // The browser's own menu would open over ours (the Windows Menu key, assistive tech).
@@ -620,6 +684,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
               )
             })}
           </ul>
+          <span id={`${tipId}-run`} hidden>in the selected run</span>
         </>
       )}
     </div>

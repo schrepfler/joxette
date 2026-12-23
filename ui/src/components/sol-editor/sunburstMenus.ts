@@ -6,8 +6,10 @@ import {
   disabled, elementRefFor, solItem, timingItem,
   type MenuContext, type SunMenuItem,
 } from './elementMenus'
+import { dropPath } from './stepEdits'
 import { isRefusal, keepOnlyPath, type PathStep } from './solEdits'
 
+export const RECORDED_DROP_REASON = 'Switch to Replayed to drop a path'
 export const RECORDED_KEEP_REASON = 'Switch to Replayed to keep a path'
 export const NO_EXAMPLES_REASON = 'None of the shown examples pass through here'
 
@@ -39,9 +41,11 @@ export function sunburstMenuItems(nodeId: number, ctx: MenuContext, view: SeqVie
     action: { type: 'filter-examples', id: nodeId },
   })
 
-  if (view === 'recorded') items.push(disabled('keep-path', 'Keep only this path', RECORDED_KEEP_REASON))
-  else {
+  if (view === 'recorded') {
+    items.push(disabled('keep-path', 'Keep only this path', RECORDED_KEEP_REASON), disabled('drop-path', 'Drop this path', RECORDED_DROP_REASON))
+  } else {
     const ranged = ctx.result.model.filter((r) => r.sourceStart !== null && r.sourceEnd !== null)
+    const elements = ranged.filter((r) => r.element !== null).map((r) => r.element!)
     const steps: PathStep[] = path.map((n) => ({
       name: n.name, kind: n.kind === 'tag' || n.kind === 'gap' ? n.kind : 'event', element: n.element,
     }))
@@ -49,10 +53,11 @@ export function sunburstMenuItems(nodeId: number, ctx: MenuContext, view: SeqVie
       const edit = keepOnlyPath(ctx.query, steps, {
         firstStart: Math.min(...ranged.map((r) => r.sourceStart!)),
         lastEnd: Math.max(...ranged.map((r) => r.sourceEnd!)),
-        elements: ranged.filter((r) => r.element !== null).map((r) => r.element!),
+        elements,
       })
       return !isRefusal(edit) && edit.changes.length === 0 ? { refused: 'Already narrowed to this path' } : edit
     }, ranged.length === 0))
+    items.push(solItem('drop-path', 'Drop this path', ctx, true, () => dropPath(ctx.query, steps, { elements }), ranged.length === 0))
   }
 
   // The centre (the focus) is never a hit or list item, so zooming out is offered on every node while zoomed.

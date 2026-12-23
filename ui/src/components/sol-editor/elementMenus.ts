@@ -1,16 +1,19 @@
 // Menu items for the sequence canvas elements. Pure: each item carries the SOL edit it would
 // write (never applied here) and a preview line; the caller applies or opens the dialog.
 import type { SolRecipe, SolSequenceExample } from '../../api/client'
+import { compactDuration } from '../stream/streamDraw'
+import { findPath } from '../stream/sunburstLayout'
 import { segmentAt, type LayoutMode, type RowRef, type SeqEdge, type SeqElement, type SeqView } from '../stream/sequenceLayout'
 import {
-  addToPattern, describeElement, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, removeElementEvents,
-  removeFromPattern, type ElementRef, type SolEdit, type TimingScope,
+  addToPattern, describeElement, dropPrefix, excludeEntity, isRefusal, nameElement, onlySessionsWith, patternsOf,
+  removeElementEvents, removeFromPattern, stepName, type ElementRef, type SolEdit, type TimingScope,
 } from './solEdits'
 import {
   isStale, NO_POSITION_REASON, NOOP, previewOf, STALE_REASON,
   type MenuAction, type MenuContext, type MenuItem, type RecipeClick,
 } from './menuShared'
 import { recipeItems } from './solRecipes'
+import { addNext, entitiesWithRun } from './stepEdits'
 
 export { NO_POSITION_REASON, previewOf, STALE_REASON, isStale }
 export type { MenuAction, MenuContext, MenuItem }
@@ -55,11 +58,41 @@ const sourceText = (ctx: MenuContext, el: ElementRef) => ctx.query.slice(el.sour
 const isNamed = (ctx: MenuContext, el: ElementRef) => describeElement(sourceText(ctx, el)).named
 const isSingleEvent = (ctx: MenuContext, el: ElementRef) => describeElement(sourceText(ctx, el)).single
 
+/** The most next events a menu lists. */
+const MAX_NEXT = 5
+
+/** What follows `event` in the step, most frequent first, each as an addition to the pattern right after it. */
+function nextItems(ctx: MenuContext, element: number | null, ref: ElementRef | null, event: string | undefined): MenuItem[] {
+  if (ref === null || event === undefined || isStale(ctx)) return []
+  const all = patternsOf(ctx.query).flat()
+  const after = all.find((pe) => pe.start === ref.sourceStart)?.next
+  const there = after ? stepName(after) : null
+  const following = ctx.result.next.find((n) => n.element === element && n.event === event)?.next ?? []
+  return following
+    // the end of the sequence is no event, and what the pattern has there already needs no adding
+    .filter((n) => n.event !== '(end)' && n.event !== there)
+    .slice(0, MAX_NEXT)
+    .flatMap((n): MenuItem[] => {
+      const edit = addNext(ctx.query, ref, event, n.event)
+      return isRefusal(edit) ? [] : [{
+        id: `next-${n.event}`, label: `Then ${n.event} · ${Math.round(n.share * 100)}%`, group: 'next',
+        preview: previewOf(ctx.query, edit), action: { type: 'edit', edit },
+      }]
+    })
+}
+
+/** How long the step takes in the scanned sequences, for its timing item. */
+function stepTimes(ctx: MenuContext, element: number | null): Pick<MenuItem, 'preview'> {
+  const row = element === null ? undefined : ctx.result.model.find((r) => r.element === element)
+  return !row || row.medianOriginalMs === null || row.p90OriginalMs === null ? {}
+    : { preview: `median ${compactDuration(row.medianOriginalMs)} · p90 ${compactDuration(row.p90OriginalMs)}` }
+}
+
 function gapItems(ctx: MenuContext, element: number | null): MenuItem[] {
   const ref = element === null ? null : elementRefFor(ctx, element)
   return [
     // fold item is filled in by the caller (it needs the folded set)
-    timingItem('timing-gap', 'Timing for this gap…', ctx, ref, 'this'),
+    { ...timingItem('timing-gap', 'Timing for this gap…', ctx, ref, 'this'), ...stepTimes(ctx, element) },
     solItem('name-gap', 'Name this gap', ctx, true, () => {
       const r = nameElement(ctx.query, ref!)
       if (isRefusal(r)) return r
@@ -72,7 +105,11 @@ function gapItems(ctx: MenuContext, element: number | null): MenuItem[] {
  * The row layout a menu is opened over: which mode, which edge folds the user opened, and the laid rows (`rowPlan`), which
  * map an element's `row` to its example. Without `rows` the laid rows are every example in order.
  */
-export interface MenuLayout { mode: LayoutMode; openEdges: ReadonlySet<SeqEdge>; rows?: readonly RowRef[] }
+export interface MenuLayout {
+  mode: LayoutMode; openEdges: ReadonlySet<SeqEdge>; rows?: readonly RowRef[]
+  /** The entities whose rows are kept on top. */
+  pins?: readonly string[]
+}
 
 const foldsEdges = (layout: MenuLayout | undefined) => layout?.mode === 'fold' || layout?.mode === 'both'
 const edgeItem = (edge: SeqEdge, fold: boolean): MenuItem => ({
@@ -96,7 +133,11 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
   }
 
   if (el.kind === 'row') {
+    const pinned = layout?.pins?.includes(entityId) ?? false
     return withRecipes([
+      ...(layout?.pins ? [{
+        id: 'pin', label: pinned ? 'Unpin' : 'Pin on top', group: 'view', action: { type: 'pin', entityId, on: !pinned },
+      } satisfies MenuItem] : []),
       { id: 'open-entity', label: 'Open entity', group: 'view', action: { type: 'open-entity', entityId } },
       { id: 'replay-entity', label: 'Replay just this entity…', group: 'view', action: { type: 'replay-entity', entityId } },
       solItem('exclude-entity', 'Exclude this entity', ctx, false, () => excludeEntity(ctx.query, entityId)),
@@ -159,7 +200,7 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
 
   if (el.kind === 'chip') {
     const event = example.events[el.index]
-    const items: MenuItem[] = [openMessage(el.index)]
+    const items: MenuItem[] = [openMessage(el.index), ...nextItems(ctx, seg.element, ref, event)]
     items.push(seg.kind === 'tag'
       ? disabled('add-to-pattern', 'Add to pattern here', isStale(ctx) ? STALE_REASON : 'Only a gap, the prefix or the suffix takes new events')
       : solItem('add-to-pattern', 'Add to pattern here', ctx, true, () => addToPattern(ctx.query, { kind: 'gap', el: ref! }, event), ref === null))
@@ -192,11 +233,16 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
     }
     return withRecipes([foldItem, showIn, ...gapItems(ctx, seg.element)], 'gap', ref)
   }
+  // counted in the replayed tree: the recorded one has the same sequences, on other paths
+  const node = nodeForSegment(example, el.segment, 'replayed', { orAncestor: true })
+  const onPath = node === null ? undefined : findPath(ctx.result.sunburst.replayed, node)?.at(-1)?.count
   return withRecipes([
     {
       id: 'show-in-paths', label: 'Show in Paths', group: 'view',
+      ...(onPath === undefined ? {} : { preview: `${onPath} ${onPath === 1 ? 'session takes' : 'sessions take'} this path` }),
       action: { type: 'show-in', tab: 'paths', element: seg.element, row: el.row, example: exampleIndex, segment: el.segment },
     },
+    ...nextItems(ctx, seg.element, ref, example.events[seg.to - 1]),
     timingItem('timing', 'Timing for this tag…', ctx, ref, 'this'),
     timingItem('timing-from', 'Timing from here on…', ctx, ref, 'from-here'),
     ref === null
@@ -208,6 +254,41 @@ export function menuItems(el: SeqElement, ctx: MenuContext, folded: ReadonlySet<
           : { id: 'rename', label: 'Rename tag', group: 'sol', action: { type: 'rename', el: ref } },
     solItem('remove-from-pattern', 'Remove from pattern', ctx, true, () => removeFromPattern(ctx.query, ref!), ref === null),
   ], 'tag', ref)
+}
+
+type Chip = Extract<SeqElement, { kind: 'chip' }>
+
+/**
+ * The menu of a run of events selected in one row, in order. A pattern reads recorded messages, so a run the query put
+ * together (or took events out of) can't be looked for.
+ */
+export function runMenuItems(run: Chip[], ctx: MenuContext, rows: readonly RowRef[], recipes?: SolRecipe[] | 'loading' | 'failed'): MenuItem[] {
+  const example = ctx.result.examples[rows[run[0]?.row]?.example]
+  if (!example || run.length === 0) return []
+  const recorded = run.map((c) => c.recorded ?? example.sources[c.index] ?? null)
+  const together = recorded.every((r, i) => r !== null && (i === 0 || r === recorded[i - 1]! + 1))
+  const events = run.map((c) => (c.recorded !== undefined ? example.recorded[c.recorded]?.event : example.events[c.index]) ?? '')
+  const segs = run.map((c) => segmentAt(example, c.segment))
+  const one = segs.every((s) => s !== undefined && s === segs[0]) ? segs[0]! : null
+  const ref = one === null || one.element === null ? null : elementRefFor(ctx, one.element)
+  const choose = (keep: boolean) => () => (together ? entitiesWithRun(ctx.query, events, keep)
+    : { refused: 'These events were not recorded right after each other' })
+  const items: MenuItem[] = [
+    solItem('only-run', 'Only sessions with this run', ctx, false, choose(true)),
+    solItem('drop-run', 'Drop sessions with this run', ctx, false, choose(false)),
+  ]
+  const ranged = ctx.result.model.filter((r) => r.sourceStart !== null && r.sourceEnd !== null)
+  items.push(!together || one === null || one.kind === 'tag'
+    ? disabled('add-to-pattern', 'Add these events to the pattern', isStale(ctx) ? STALE_REASON
+      : together ? 'Select events of one gap, the prefix or the suffix' : 'These events were not recorded right after each other')
+    : solItem('add-to-pattern', 'Add these events to the pattern', ctx, true, () => addToPattern(ctx.query,
+      one.kind === 'gap' ? { kind: 'gap', el: ref! }
+        : one.kind === 'prefix' ? { kind: 'prefix', firstStart: Math.min(...ranged.map((r) => r.sourceStart!)) }
+          : { kind: 'suffix', lastEnd: Math.max(...ranged.map((r) => r.sourceEnd!)) }, events),
+    one.kind === 'gap' ? ref === null : ranged.length === 0))
+  if (recipes === undefined) return items
+  const target = one?.kind === 'prefix' ? 'PREFIX' : one?.kind === 'suffix' ? 'SUFFIX' : ref
+  return [...items, ...recipeItems(recipes, ctx, { place: 'run', target, event: null })]
 }
 
 const isElementSeg = (s: { kind: string }) => s.kind === 'tag' || s.kind === 'gap'

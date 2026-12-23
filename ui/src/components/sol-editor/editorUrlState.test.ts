@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { applyEditorSearch, parseEditorSearch, type EditorUrlState } from './editorUrlState'
 
-const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both', chart: 'tree', marks: 'markers', split: 'dividers' }
+const DEFAULTS: EditorUrlState = { speed: 1, unmatched: false, tab: 'examples', pages: 1, layout: 'both', chart: 'tree', marks: 'markers', split: 'dividers', pins: [], colour: 'tags' }
 
 describe('editorUrlState', () => {
   it('round-trips every key, including multi-line SOL with >>, quotes and unicode', () => {
     const s: EditorUrlState = {
       sol: "a >> b\n  where x = 'é ✓' // note\n>> c{2,3}",
       speed: 2.5, unmatched: true, tab: 'paths', example: 'order-17', pages: 4, layout: 'align', chart: 'radial', marks: 'bars', split: 'rows',
+      sample: 77, pins: ['o-1', 'a&b'], colour: 'events',
     }
     const { search, solOmitted } = applyEditorSearch('', s)
     expect(solOmitted).toBe(false)

@@ -12,7 +12,7 @@ import java.util.Map;
  *
  * @param sequence        the transformed sequence (events + dims after all operations)
  * @param tags            tags that remain after the final operation
- * @param matched         true if the last MATCH found a match, or an occurrence of the last MATCH SPLIT survives
+ * @param matched         true if the last MATCH found a match in any piece, or an occurrence of the last MATCH SPLIT survives
  *                        every later operation (a {@code replace} that rewrites it keeps it matched, though its
  *                        spans leave {@code occurrenceSpans})
  * @param unexpectedNulls null-cast events recorded during evaluation ("show must go on")

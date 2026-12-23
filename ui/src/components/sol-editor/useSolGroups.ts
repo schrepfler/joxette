@@ -16,6 +16,7 @@ export interface SolGroupsInput {
   from?: string
   to?: string
   messageTypes?: string[]
+  sample?: number
   /** The parameter values after the preview's debounce. */
   params?: Record<string, ParamValue>
   /** Absent = the server's default. */
@@ -52,10 +53,10 @@ export interface SolGroupsState {
  * it has. A superseded, unmounted or disabled request is aborted, which cancels it on the server.
  */
 export function useSolGroups(input: SolGroupsInput): SolGroupsState {
-  const { entityType, query, speed, from, to, messageTypes, params, groupBy, measure, enabled } = input
+  const { entityType, query, speed, from, to, messageTypes, sample, params, groupBy, measure, enabled } = input
   const queryClient = useQueryClient()
 
-  const scan = { query, params: params && Object.keys(params).length > 0 ? params : null, speed, from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null }
+  const scan = { query, params: params && Object.keys(params).length > 0 ? params : null, speed, from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null, sample: sample ?? null }
   const scanHash = hashKey([entityType, scan])
   const [extent, setExtent] = useState({ scanHash, n: GROUPS_STEP })
   // reset during render, so no request goes out with another scan's extent
@@ -82,6 +83,7 @@ export function useSolGroups(input: SolGroupsInput): SolGroupsState {
         from: k.from ?? undefined,
         to: k.to ?? undefined,
         messageTypes: k.messageTypes ?? undefined,
+        sample: k.sample ?? undefined,
         maxSequences: k.maxSequences,
         groupBy: k.groupBy ?? undefined,
         measure: k.measure ?? undefined,

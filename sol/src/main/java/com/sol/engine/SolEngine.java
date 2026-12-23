@@ -45,7 +45,7 @@ public final class SolEngine {
     private SolEngine() {}
 
     public static SolResult execute(List<SolOperation> operations, Sequence input) {
-        State state = new State(List.of(input), Map.of(), new ArrayList<>());
+        State state = new State(List.of(input), List.of(new LinkedHashMap<>()), new ArrayList<>());
         // Captured right after each MATCH rather than read off the final MATCHED tag:
         // a later REPLACE can shrink MATCHED to nothing without undoing the match.
         boolean matched = false;
@@ -79,31 +79,24 @@ public final class SolEngine {
                 case CollapseOp c   -> applyCollapse(c, state);
             };
             if (op instanceof MatchOp || op instanceof MatchSplitOp) {
-                matched = state.tags().containsKey("MATCHED") && !state.tags().get("MATCHED").isEmpty();
+                matched = state.sequences().stream().anyMatch(q -> q.dims().containsKey(MATCHED_DIM));
                 matchOperation = opIndex;
                 lastMatchSplit = op instanceof MatchSplitOp;
                 if (op instanceof MatchOp m) {
                     matchPattern = m.pattern();
-                    // Kept as hidden tags so later operations (replace) remap them with the rest.
+                    // Kept as hidden tags (applyMatch) so later operations (replace) remap them with the rest.
                     elementSpans = List.of();
                     spansHidden = true;
-                    Map<String, Tag> withSpans = new LinkedHashMap<>(state.tags());
-                    for (SolResult.ElementSpan sp : spansOut)
-                        withSpans.put(SPAN_PREFIX + sp.element(), new Tag(SPAN_PREFIX + sp.element(), sp.from(), sp.to()));
-                    state = new State(state.sequences(), withSpans, state.nulls());
                 } else {
                     // match split: replaced at the end by the first surviving occurrence (occurrenceSpans)
                     elementSpans = List.copyOf(spansOut);
                     spansHidden = false;
                 }
             }
-            // Drop sequences that were filtered to null
-            state = new State(
-                    state.sequences().stream().filter(Objects::nonNull).toList(),
-                    state.tags(),
-                    state.nulls());
             state.sequences().forEach(SolEngine::recomputeDt);
         }
+
+        Map<String, Tag> reported = reportedTags(state); // before the marks it reads are stripped
 
         // Pieces and occurrence spans in merged-sequence indices, read before the merge drops the boundaries.
         List<SolResult.Piece> pieces = new ArrayList<>();
@@ -159,7 +152,7 @@ public final class SolEngine {
 
         Map<String, Tag> visibleTags = new LinkedHashMap<>();
         List<SolResult.ElementSpan> hidden = new ArrayList<>();
-        for (var e : state.tags().entrySet()) {
+        for (var e : reported.entrySet()) {
             if (e.getKey().startsWith(SPAN_PREFIX)) {
                 hidden.add(new SolResult.ElementSpan(
                         Integer.parseInt(e.getKey().substring(SPAN_PREFIX.length())),
@@ -183,13 +176,13 @@ public final class SolEngine {
     // -----------------------------------------------------------------------
 
     /**
-     * {@code spansOut} receives the element spans of the last sequence that matched; {@code reach} the
+     * {@code spansOut} receives the element spans of a split's last sequence with an occurrence; {@code reach} the
      * deepest reach over all sequences (see {@link MatchEngine#findFirstMatch}).
      */
     private static State applyMatch(MatchOp op, State state, boolean split,
                                     List<SolResult.ElementSpan> spansOut, int[] reach) {
         List<Sequence> out   = new ArrayList<>();
-        Map<String, Tag> lastTags = new LinkedHashMap<>();
+        List<Map<String, Tag>> tags = new ArrayList<>();
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
         long nextPiece = 0; // unique per operation, so pieces never join across parents
 
@@ -201,15 +194,16 @@ public final class SolEngine {
                         MatchEngine.findFirstMatch(seq, op.pattern(), op.condition(), 0, ctx, reach);
                 nulls.addAll(ctx.unexpectedNulls());
                 if (match.isPresent()) {
-                    lastTags.putAll(match.get().tags());
+                    Map<String, Tag> own = new LinkedHashMap<>(match.get().tags());
+                    for (SolResult.ElementSpan sp : match.get().spans())
+                        own.put(SPAN_PREFIX + sp.element(), new Tag(SPAN_PREFIX + sp.element(), sp.from(), sp.to()));
+                    tags.add(own);
                     // A match of no events is no match, as for SolResult.matched().
                     Tag found = match.get().tags().get("MATCHED");
                     if (found != null && !found.isEmpty()) seq.setDim(MATCHED_DIM, Boolean.TRUE);
-                    spansOut.clear();
-                    spansOut.addAll(match.get().spans());
                     out.add(seq);
                 } else {
-                    lastTags.put("MATCHED", new Tag("MATCHED", 0, 0)); // unmatched
+                    tags.add(new LinkedHashMap<>(Map.of("MATCHED", new Tag("MATCHED", 0, 0)))); // unmatched
                     out.add(seq);
                 }
             } else {
@@ -255,7 +249,8 @@ public final class SolEngine {
                 }
             }
         }
-        return new State(out, lastTags, nulls);
+        if (split) for (int i = 0; i < out.size(); i++) tags.add(new LinkedHashMap<>()); // a split leaves no tags
+        return new State(out, tags, nulls);
     }
 
     // -----------------------------------------------------------------------
@@ -264,15 +259,19 @@ public final class SolEngine {
 
     private static State applyFilter(FilterOp op, State state) {
         List<Sequence> out = new ArrayList<>();
+        List<Map<String, Tag>> tags = new ArrayList<>();
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
 
-        for (Sequence seq : state.sequences()) {
-            EvalContext ctx = new EvalContext(seq, state.tags());
+        for (int i = 0; i < state.sequences().size(); i++) {
+            EvalContext ctx = new EvalContext(state.sequences().get(i), state.tags().get(i));
             boolean keep = ExpressionEvaluator.evalBoolean(op.condition(), ctx);
             nulls.addAll(ctx.unexpectedNulls());
-            if (keep) out.add(seq);
+            if (keep) {
+                out.add(state.sequences().get(i));
+                tags.add(state.tags().get(i));
+            }
         }
-        return new State(out, state.tags(), nulls);
+        return new State(out, tags, nulls, out.isEmpty() ? reportedTags(state) : Map.of());
     }
 
     // -----------------------------------------------------------------------
@@ -282,13 +281,15 @@ public final class SolEngine {
     private static State applySet(SetOp op, State state) {
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
 
-        for (Sequence seq : state.sequences()) {
-            EvalContext ctx = new EvalContext(seq, state.tags());
+        for (int i = 0; i < state.sequences().size(); i++) {
+            Sequence seq = state.sequences().get(i);
+            Map<String, Tag> tags = state.tags().get(i);
+            EvalContext ctx = new EvalContext(seq, tags);
             Object value = ExpressionEvaluator.eval(op.expression(), ctx);
-            applySetTarget(op.target(), value, seq, state.tags(), ctx);
+            applySetTarget(op.target(), value, seq, tags, ctx);
             nulls.addAll(ctx.unexpectedNulls());
         }
-        return new State(state.sequences(), state.tags(), nulls);
+        return new State(state.sequences(), state.tags(), nulls, state.gone());
     }
 
     private static void applySetTarget(String target, Object value, Sequence seq, Map<String, Tag> tags,
@@ -366,14 +367,18 @@ public final class SolEngine {
     private static State applyReplace(ReplaceOp op, State state, List<PatternElement> pattern) {
         List<SolResult.UnexpectedNull> nulls = new ArrayList<>(state.nulls());
         List<Sequence> out = new ArrayList<>();
-        Map<String, Tag> newTags = new LinkedHashMap<>(state.tags());
+        List<Map<String, Tag>> outTags = new ArrayList<>();
 
-        for (Sequence seq : state.sequences()) {
-            Tag tag = Tag.resolve(op.tagName(), seq, state.tags());
+        for (int s = 0; s < state.sequences().size(); s++) {
+            Sequence seq = state.sequences().get(s);
+            Map<String, Tag> oldTags = state.tags().get(s);
+            Map<String, Tag> newTags = new LinkedHashMap<>(oldTags);
+            outTags.add(newTags);
+            Tag tag = Tag.resolve(op.tagName(), seq, oldTags);
             if (tag == null) { out.add(seq); continue; }
 
             List<Event> events = new ArrayList<>(seq.events());
-            List<Event> replacement = buildReplacement(op, tag, seq, state.tags());
+            List<Event> replacement = buildReplacement(op, tag, seq, oldTags);
 
             // Replace the range [tag.from, tag.to) with the replacement events
             List<Event> newEvents = new ArrayList<>();
@@ -384,13 +389,6 @@ public final class SolEngine {
             Sequence newSeq = new Sequence(seq.id(), newEvents, seq.dims());
             // Split spans are not remapped: a changed sub-sequence shows no spans rather than wrong ones.
             if (!tag.isEmpty() || !replacement.isEmpty()) newSeq.dims().remove(OCCURRENCE_SPANS_DIM);
-            // Apply dim assignments
-            EvalContext ctx = new EvalContext(newSeq, newTags);
-            for (var entry : op.dimAssignments().entrySet()) {
-                Object v = ExpressionEvaluator.eval(entry.getValue(), ctx);
-                applySetTarget(entry.getKey(), v, newSeq, newTags, ctx);
-            }
-            nulls.addAll(ctx.unexpectedNulls());
             out.add(newSeq);
             // Keep every other tag pointing at the same events: bounds after the replaced
             // range move by delta, tags enclosing it grow or shrink with it, and bounds inside
@@ -402,7 +400,7 @@ public final class SolEngine {
             boolean inFront = op.tagName().startsWith("before(") && tag.isEmpty();
             for (var entry : newTags.entrySet()) {
                 Tag t = entry.getValue();
-                if (inFront && "SEQ".equals(t.name())) {
+                if ("SEQ".equals(t.name())) {
                     entry.setValue(new Tag("SEQ", 0, newEvents.size()));
                     continue;
                 }
@@ -414,8 +412,36 @@ public final class SolEngine {
             }
             if (!Tag.isDerived(op.tagName()))
                 newTags.put(op.tagName(), new Tag(op.tagName(), tag.from(), tag.from() + replacement.size()));
+            nameReplacements(op, tag.from(), seq, oldTags, newTags);
+            // A dim written on events reads what was replaced (`value = sum(A.value)` merges A), one of the whole
+            // sequence reads the result.
+            EvalContext before = new EvalContext(seq, oldTags);
+            EvalContext after = new EvalContext(newSeq, newTags);
+            for (var entry : op.dimAssignments().entrySet()) {
+                EvalContext ctx = entry.getKey().contains(".") ? before : after;
+                applySetTarget(entry.getKey(), ExpressionEvaluator.eval(entry.getValue(), ctx), newSeq, newTags, ctx);
+            }
+            nulls.addAll(before.unexpectedNulls());
+            nulls.addAll(after.unexpectedNulls());
         }
-        return new State(out, newTags, nulls);
+        return new State(out, outTags, nulls, state.gone());
+    }
+
+    /**
+     * Tags the replacement's new events by the names the pattern gives them (a bare {@code (ev)} by the event's), so
+     * {@code dims} and later lines can write on them. A name another tag of the match holds stays that tag's.
+     */
+    private static void nameReplacements(ReplaceOp op, int at, Sequence seq, Map<String, Tag> oldTags,
+                                         Map<String, Tag> newTags) {
+        for (SolOperation.ReplacementElement elem : op.replacements()) {
+            int size = replacementEvents(elem, null, seq, oldTags).size();
+            String name = switch (elem) {
+                case SolOperation.ReplacementElement.NewEvent n -> n.tagName() != null ? n.tagName() : n.eventName();
+                case SolOperation.ReplacementElement.CopyTag c  -> c.newTagName();
+            };
+            if (name != null && !newTags.containsKey(name)) newTags.put(name, new Tag(name, at, at + size));
+            at += size;
+        }
     }
 
     /**
@@ -446,23 +472,25 @@ public final class SolEngine {
         Instant baseTs = !tag.isEmpty() || tag.from() < seq.size() ? seq.get(Math.min(tag.from(), seq.size() - 1)).ts()
                 : tag.from() > 0 ? seq.get(tag.from() - 1).ts() : Instant.now();
 
-        for (SolOperation.ReplacementElement elem : op.replacements()) {
-            switch (elem) {
-                case SolOperation.ReplacementElement.NewEvent(var tagName, var eventName) ->
-                        result.add(new Event(eventName, baseTs));
-                case SolOperation.ReplacementElement.CopyTag(var newTagName, var srcTagName, var from, var to) -> {
-                    Tag src = tags.get(srcTagName);
-                    if (src != null) {
-                        List<Event> tagged = src.events(seq);
-                        int start = from == null ? 0 : clampBound(from, tagged.size());
-                        int end = to == null ? tagged.size() : clampBound(to, tagged.size());
-                        for (Event e : tagged.subList(start, Math.max(start, end)))
-                            result.add(new Event(e.name(), e.ts(), e.dims()));
-                    }
-                }
-            }
-        }
+        for (SolOperation.ReplacementElement elem : op.replacements())
+            result.addAll(replacementEvents(elem, baseTs, seq, tags));
         return result;
+    }
+
+    private static List<Event> replacementEvents(SolOperation.ReplacementElement elem, Instant ts, Sequence seq,
+                                                 Map<String, Tag> tags) {
+        return switch (elem) {
+            case SolOperation.ReplacementElement.NewEvent(var tagName, var eventName) -> List.of(new Event(eventName, ts));
+            case SolOperation.ReplacementElement.CopyTag(var newTagName, var srcTagName, var from, var to) -> {
+                Tag src = tags.get(srcTagName);
+                if (src == null) yield List.of();
+                List<Event> tagged = src.events(seq);
+                int start = from == null ? 0 : clampBound(from, tagged.size());
+                int end = to == null ? tagged.size() : clampBound(to, tagged.size());
+                yield tagged.subList(start, Math.max(start, end)).stream()
+                        .map(e -> new Event(e.name(), e.ts(), e.dims())).toList();
+            }
+        };
     }
 
     // -----------------------------------------------------------------------
@@ -509,7 +537,7 @@ public final class SolEngine {
             }
         }
 
-        return new State(List.of(combined), Map.of(), state.nulls());
+        return new State(List.of(combined), List.of(new LinkedHashMap<>()), state.nulls());
     }
 
     // -----------------------------------------------------------------------
@@ -522,13 +550,12 @@ public final class SolEngine {
      */
     private static State applyCollapse(CollapseOp op, State state) {
         List<Sequence> out = new ArrayList<>();
-        // The state's tags index one sequence: the last one that matched, which is what the match left them for.
-        int[] tagged = null;
-        boolean taggedMatched = false;
+        List<Map<String, Tag>> tags = new ArrayList<>();
         Object previousPiece = null;
         boolean inRun = false;
 
-        for (Sequence seq : state.sequences()) {
+        for (int s = 0; s < state.sequences().size(); s++) {
+            Sequence seq = state.sequences().get(s);
             Object piece = seq.dim(PIECE_DIM);
             if (piece == null || !piece.equals(previousPiece)) inRun = false;
             previousPiece = piece;
@@ -554,19 +581,11 @@ public final class SolEngine {
                         .toList());
             out.add(collapsed);
 
-            boolean matched = seq.dims().containsKey(MATCHED_DIM);
-            if (matched || !taggedMatched) {
-                tagged = kept;
-                taggedMatched = matched;
-            }
+            Map<String, Tag> own = new LinkedHashMap<>(state.tags().get(s));
+            own.replaceAll((name, t) -> new Tag(t.name(), keptBefore(kept, t.from()), keptBefore(kept, t.to())));
+            tags.add(own);
         }
-
-        Map<String, Tag> tags = new LinkedHashMap<>(state.tags());
-        if (tagged != null) {
-            int[] kept = tagged;
-            tags.replaceAll((name, t) -> new Tag(t.name(), keptBefore(kept, t.from()), keptBefore(kept, t.to())));
-        }
-        return new State(out, tags, state.nulls());
+        return new State(out, tags, state.nulls(), state.gone());
     }
 
     /** A range bound after a collapse; a bound past the sequence's end stays at its end. */
@@ -637,8 +656,33 @@ public final class SolEngine {
     // Internal pipeline state
     // -----------------------------------------------------------------------
 
-    private record State(
-            List<Sequence> sequences,
-            Map<String, Tag> tags,
-            List<SolResult.UnexpectedNull> nulls) {}
+    /**
+     * The tags a result shows, in the indices of the final merged sequence: those of the last sequence that matched,
+     * else of the last one. With every sequence filtered out, what they were before.
+     */
+    private static Map<String, Tag> reportedTags(State state) {
+        if (state.sequences().isEmpty()) return state.gone();
+        int shown = state.sequences().size() - 1;
+        for (int i = shown; i >= 0; i--) {
+            if (state.sequences().get(i).dims().containsKey(MATCHED_DIM)) {
+                shown = i;
+                break;
+            }
+        }
+        int offset = state.sequences().subList(0, shown).stream().mapToInt(Sequence::size).sum();
+        Map<String, Tag> out = new LinkedHashMap<>(state.tags().get(shown));
+        out.replaceAll((name, t) -> new Tag(t.name(), t.from() + offset, t.to() + offset));
+        return out;
+    }
+
+    /**
+     * The sequences and, for each, the tags of its own match ({@code tags.get(i)} index into {@code sequences.get(i)}).
+     * {@code gone}: the tags to report once a filter has removed every sequence.
+     */
+    private record State(List<Sequence> sequences, List<Map<String, Tag>> tags, List<SolResult.UnexpectedNull> nulls,
+                         Map<String, Tag> gone) {
+        State(List<Sequence> sequences, List<Map<String, Tag>> tags, List<SolResult.UnexpectedNull> nulls) {
+            this(sequences, tags, nulls, Map.of());
+        }
+    }
 }

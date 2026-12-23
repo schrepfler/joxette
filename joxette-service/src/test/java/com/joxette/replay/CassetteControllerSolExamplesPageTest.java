@@ -139,6 +139,14 @@ class CassetteControllerSolExamplesPageTest {
         assertThat(second.get("pagesScanned").asInt()).isEqualTo(1);
     }
 
+    @Test
+    void entityIdsAnswersThoseEntitiesOnly() throws Exception {
+        JsonNode r = mapper.readTree(post("{\"query\":\"match home >> search\",\"paged\":true,"
+                + "\"entityIds\":[\"e0120\",\"e0003\"]}").getContentAsString());
+        assertThat(r.get("examples")).extracting(e -> e.get("entityId").asString()).containsExactly("e0120", "e0003");
+        assertThat(r.get("totalSequences").asInt()).isEqualTo(2);
+    }
+
     static Stream<String> foreignCursors() {
         return Stream.of(
                 new PreviewCursor("e0099", PreviewCursor.fingerprint("order", FROM, TO.plusSeconds(1), null)).encode(),

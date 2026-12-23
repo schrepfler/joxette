@@ -356,6 +356,8 @@ export interface SolExamplesPageBody {
   messageTypes?: string[]
   cursor?: string | null
   includeUnmatched?: boolean
+  /** Scans the entities in another order, the same one for the same number; absent = by id. */
+  sample?: number
 }
 
 /** Body of a `sol-groups` request; it names the whole extent (`maxSequences`), not a page of it. */
@@ -372,6 +374,8 @@ export interface SolGroupsBody {
   measure?: string
   /** Scan pages again that were scanned longer ago than the server's page max age (60 s by default). */
   refresh?: boolean
+  /** As in the preview: which entities come first. */
+  sample?: number
 }
 
 export type SolGroupFieldKind = 'number' | 'duration' | 'boolean' | 'text'
@@ -426,6 +430,9 @@ export interface SolExamplesOptions {
   params?: Record<string, unknown>
   speed?: number
   messageTypes?: string[]
+  sample?: number
+  /** Only these entities (at most 20), matched or not, in this order. */
+  entityIds?: string[]
   signal?: AbortSignal
 }
 

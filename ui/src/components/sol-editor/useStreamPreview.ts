@@ -12,6 +12,8 @@ export interface StreamPreviewInput {
   from?: string
   to?: string
   messageTypes?: string[]
+  /** The scan order, see `SolExamplesPageBody.sample`. */
+  sample?: number
   /** Values for the query's parameters; only those that differ from the defaults. */
   params?: Record<string, ParamValue>
   enabled: boolean
@@ -95,12 +97,12 @@ export const toPreviewError = (e: unknown): PreviewError => e instanceof ApiProb
 
 /**
  * Cursor-paged live SOL preview (`useInfiniteQuery`). The query text and the parameter values share one debounce; speed,
- * unmatched, window and types change the key at once. A superseded or unmounted fetch is aborted, which cancels it on the server. A rejected cursor
+ * unmatched, window, types and scan order change the key at once. A superseded or unmounted fetch is aborted, which cancels it on the server. A rejected cursor
  * (`400 ERR_INVALID_CURSOR`) on a next page or a refetch restarts the query at page 1; a first page carries no cursor,
  * so the restart can't loop.
  */
 export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState {
-  const { entityType, query, speed, includeUnmatched, from, to, messageTypes, params = NO_VALUES, enabled, hold = false, unasked } = input
+  const { entityType, query, speed, includeUnmatched, from, to, messageTypes, sample, params = NO_VALUES, enabled, hold = false, unasked } = input
   const queryClient = useQueryClient()
 
   const wantedKey = keyOf(query, params)
@@ -118,7 +120,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
   const blank = query.trim() === ''
   const freshKey = ['sol-preview', entityType, {
     query: asked.query, params: asked.params, speed, includeUnmatched,
-    from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null,
+    from: from ?? null, to: to ?? null, messageTypes: messageTypes ?? null, sample: sample ?? null,
   }] as const
   // compared by value: a caller may pass an equal but new `messageTypes` array on every render
   const keyHash = hashKey(freshKey)
@@ -136,6 +138,7 @@ export function useStreamPreview(input: StreamPreviewInput): StreamPreviewState 
         from: k.from ?? undefined,
         to: k.to ?? undefined,
         messageTypes: k.messageTypes ?? undefined,
+        sample: k.sample ?? undefined,
         cursor: pageParam,
       }, signal)
       return { query: k.query, result }

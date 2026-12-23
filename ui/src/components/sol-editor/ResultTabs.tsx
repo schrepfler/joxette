@@ -1,7 +1,7 @@
 // Result tabs of the stream editor (Examples, Paths, Barcode, Table), the row layout control and the Replayed/Recorded toggle.
 import type { ReactNode } from 'react'
 import type { LayoutMode, SeqView, SplitView } from '../stream/sequenceLayout'
-import type { SeqMarks } from './editorUrlState'
+import type { ChipColour, SeqMarks } from './editorUrlState'
 import { btnActive } from './buttonStyles'
 
 export type ResultTab = 'examples' | 'paths' | 'barcode' | 'table'
@@ -15,6 +15,7 @@ const LAYOUTS: { id: LayoutMode; label: string }[] = [
 ]
 const MARKS: { id: SeqMarks; label: string }[] = [{ id: 'bars', label: 'Bars' }, { id: 'markers', label: 'Markers' }]
 const SPLITS: { id: SplitView; label: string }[] = [{ id: 'off', label: 'Off' }, { id: 'dividers', label: 'Dividers' }, { id: 'rows', label: 'Rows' }]
+const COLOURS: { id: ChipColour; label: string }[] = [{ id: 'tags', label: 'By step' }, { id: 'events', label: 'By event' }]
 export const SPLIT_RECORDED = 'Split pieces show in the Replayed view'
 
 const tabId = (t: ResultTab) => `result-tab-${t}`
@@ -29,6 +30,7 @@ export function ResultTabs(props: {
   /** False hides the row layout control (the Paths tab has no rows); the marks and split controls go with it. */
   showLayout?: boolean
   marks: SeqMarks; onMarks(m: SeqMarks): void
+  colour?: ChipColour; onColour?(c: ChipColour): void
   split: SplitView; onSplit(s: SplitView): void
   /** Shows the split control: some shown example has more than one piece. Disabled in the Recorded view. */
   showSplit?: boolean
@@ -36,7 +38,7 @@ export function ResultTabs(props: {
   tools?: ReactNode
 }) {
   const {
-    tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true, marks, onMarks, split, onSplit,
+    tab, onTab, view, onView, children, showView = true, layout, onLayout, showLayout = true, marks, onMarks, split, onSplit, colour = 'tags', onColour,
     showSplit = false, tools,
   } = props
   const splitOff = view === 'recorded'
@@ -71,6 +73,14 @@ export function ResultTabs(props: {
             {MARKS.map((m) => (
               <button key={m.id} type="button" aria-pressed={m.id === marks} style={btnActive(m.id === marks)}
                 onClick={() => { if (m.id !== marks) onMarks(m.id) }}>{m.label}</button>
+            ))}
+          </div>
+        )}
+        {showLayout && onColour && (
+          <div role="group" aria-label="Colour" style={{ display: 'flex', gap: 4 }}>
+            {COLOURS.map((c) => (
+              <button key={c.id} type="button" aria-pressed={c.id === colour} style={btnActive(c.id === colour)}
+                onClick={() => { if (c.id !== colour) onColour(c.id) }}>{c.label}</button>
             ))}
           </div>
         )}

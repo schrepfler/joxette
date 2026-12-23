@@ -107,6 +107,33 @@ describe('RecipePanel', () => {
     expect(applied(QUERY, onAdd.mock.calls[0][0])).toBe(`${QUERY}\n${expected}`)
   })
 
+  it('asks whether a number is one when the field\'s type isn\'t known, starting with a number', () => {
+    const { onAdd } = open(builtIn('keep-where'))
+    type('field', 'address.number')
+    type('value', '12')
+    expect((screen.getByRole('radio', { name: 'Number' }) as HTMLInputElement).checked).toBe(true)
+    expect(line()).toBe('filter A[0].address.number = 12')
+    fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+    expect(line()).toBe("filter A[0].address.number = '12'")
+    type('value', '13')
+    expect(line()).toBe("filter A[0].address.number = '13'")
+    fireEvent.keyDown(screen.getByRole('radio', { name: 'Text' }), { key: 'Enter' })
+    expect(applied(QUERY, onAdd.mock.calls[0][0])).toBe(`${QUERY}\nfilter A[0].address.number = '13'`)
+  })
+
+  it.each([
+    ['plan', '12', "filter A[0].plan = '12'"],
+    ['amount', '12', 'filter A[0].amount = 12'],
+    ['address.number', '12a', "filter A[0].address.number = '12a'"],
+    ['address.number', '007', "filter A[0].address.number = '007'"],
+  ])('has no Number or Text choice for %s = %s', (field, value, expected) => {
+    open(builtIn('keep-where'))
+    type('field', field)
+    type('value', value)
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(line()).toBe(expected)
+  })
+
   it.each([
     ['keep-where', 'A(a)', {}, 'Use a field name such as address.city'],
     ['keep-where', 'A(a)', { field: 'content-type', value: 'x' }, 'Use a field name such as address.city'],

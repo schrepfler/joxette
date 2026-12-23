@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SolBatchResult, SolModelRow, SolSegment, SolSequenceExample } from '../../api/client'
-import { elementRefFor, menuItems, nodeForSegment, STALE_REASON, type MenuContext, type MenuLayout } from './elementMenus'
+import { elementRefFor, menuItems, nodeForSegment, runMenuItems, STALE_REASON, type MenuContext, type MenuLayout } from './elementMenus'
 import type { SeqElement } from '../stream/sequenceLayout'
 import { EMPTY_SUNBURST, EXAMPLE_EXTRAS, withWholePiece, recordedOf, builtInRecipes, savedRecipe } from './testFixtures'
 
@@ -50,6 +50,39 @@ describe('menuItems', () => {
     const rm = byLabel(items, 'Remove search_page events')
     expect(rm.preview).toBe('replace Search_page with null')
     expect(rm.action).toMatchObject({ type: 'edit', edit: { tag: 'Search_page', changes: [{ insert: 'Search_page(search_page)' }, { insert: '\nreplace Search_page with null' }] } })
+  })
+
+  it('offers what follows an event, unless the pattern has it there or it is the end', () => {
+    const c = ctx()
+    const next = (event: string, share: number) => ({ event, count: 1, share })
+    c.result.next = [
+      { element: 0, event: 'search_page', next: [next('a', 0.6), next('(end)', 0.3), next('b c', 0.1)] },
+      { element: 1, event: 'b', next: [next('checkout', 1)] },
+    ]
+    const labels = (el: SeqElement, of = c) => menuItems(el, of, new Set()).filter((i) => i.group === 'next').map((i) => [i.label, i.preview])
+    const expected = [['Then a · 60%', 'match search_page >> a >> * >> checkout'], ['Then b c · 10%', "match search_page >> 'b c' >> * >> checkout"]]
+    expect(labels({ kind: 'chip', row: 0, segment: 1, index: 1 })).toEqual(expected)
+    expect(labels({ kind: 'bar', row: 0, segment: 1 })).toEqual(expected)
+    expect(labels({ kind: 'chip', row: 0, segment: 2, index: 4 })).toEqual([])
+    expect(labels({ kind: 'bar', row: 0, segment: 1 }, { ...c, resultQuery: 'match x' })).toEqual([])
+  })
+
+  it('a run is looked for, dropped or added only when its events were recorded right after each other', () => {
+    const c = ctx()
+    const ex = c.result.examples[0]
+    ex.recorded = recordedOf(ex.events)
+    ex.sources = [0, 1, 2, 3, 4, 5]
+    const run = (from: number, to: number, segment: number) =>
+      Array.from({ length: to - from }, (_, i) => ({ kind: 'chip' as const, row: 0, segment, index: from + i }))
+    const items = runMenuItems(run(2, 4, 2), c, [{ example: 0, piece: null }], [savedRecipe('r', 'Mine', 'filter MATCHED', ['run'])])
+    expect(items.map((i) => [i.label, i.disabledReason])).toEqual([
+      ['Only sessions with this run', undefined], ['Drop sessions with this run', undefined], ['Add these events to the pattern', undefined],
+      ['Mine', undefined], ['Manage recipes…', undefined],
+    ])
+    expect(items[0].preview).toBe('match a >> click')
+    expect(items[2].preview).toBe('match search_page >> * >> a >> click >> * >> checkout')
+    ex.sources[3] = 4
+    expect(runMenuItems(run(2, 4, 2), c, [{ example: 0, piece: null }]).every((i) => i.disabledReason !== undefined)).toBe(true)
   })
 
   it('disables range-based sol items while the preview is stale, keeping view items', () => {
