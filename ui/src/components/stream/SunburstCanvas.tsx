@@ -4,12 +4,12 @@
 // hidden-list keyboard pattern; arcs are hit-tested on the canvas and mirrored by a visually hidden tree for assistive technology.
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { SolSunburstNode } from '../../api/client'
-import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
+import { SOL_NEUTRAL, SUFFIX_GREY_CSS, suffixGrey, washCss, type SolTagColor } from '../sol-colors'
 import { compactDuration, FADED_ALPHA, readStreamColors, type Size, type StreamColors } from './streamDraw'
 import { AXIS_H, AXIS_W, LABEL_MIN_H, MAX_COLUMNS, cellRect, fitLabel, hitCell, layoutTree } from './pathsTree'
 import { Segmented } from '../../design/primitives'
 import {
-  MAX_RINGS, afterTag, arcFill, inkFor, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, nodesOfStep, revealNode, type SunArc,
+  MAX_RINGS, afterTag, arcFill, inkFor, isDarkPage, radialLabelRoom, findPath, hitArc, layoutSunburst, moveArc, nodeLabel, nodesOfStep, revealNode, type SunArc,
   type SunColourMode,
 } from './sunburstLayout'
 import type { StepHighlight } from './sequenceLayout'
@@ -144,10 +144,11 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
   const focusedArc = listFocused ? layout.arcs.find(a => a.node.id === listFocusId) ?? null : null
 
   // ---- drawing ------------------------------------------------------------------------------------
-  const fillOf = (arc: SunArc) => arcFill(arc, mode, tagColors, theme.colors.palette, effTarget, focusAfterTag)
+  const dark = isDarkPage(theme.colors.bg)
+  const fillOf = (arc: SunArc) => arcFill(arc, mode, tagColors, theme.colors.palette, effTarget, focusAfterTag, dark)
   /** Bar text: dark on light fills (gap wash, suffix grey), white on strong ones. */
   const inkOn = (arc: SunArc) => inkFor(fillOf(arc), theme.colors.text)
-  const suffixCount = layout.arcs.filter(a => fillOf(a) === SOL_SUFFIX_GREY).length
+  const suffixCount = layout.arcs.filter(a => fillOf(a) === suffixGrey(dark)).length
   const canvasW = chart === 'tree' ? tree.width : diameter
   const canvasH = chart === 'tree' ? tree.height : diameter
 
@@ -497,12 +498,12 @@ export function SunburstCanvas(props: SunburstCanvasProps) {
               <span className="sb-ramp" aria-label={`Chance of reaching ${effTarget}`}>
                 <span>0%</span>
                 <span className="sb-ramp-bar"
-                  style={{ background: `linear-gradient(to right, ${SOL_NEUTRAL.wash}, ${tagColors[effTarget].strong})` }} />
+                  style={{ background: `linear-gradient(to right, ${washCss(SOL_NEUTRAL)}, ${tagColors[effTarget].strong})` }} />
                 <span>100%</span>
               </span>
             ) : mode === 'tag' ? tagNames.map(t => (
               <span key={t} className="sb-legend-item">
-                <span className="sb-swatch" style={{ background: t === 'SUFFIX' ? SOL_SUFFIX_GREY : tagColors[t].strong }} />{t}
+                <span className="sb-swatch" style={{ background: t === 'SUFFIX' ? SUFFIX_GREY_CSS : tagColors[t].strong }} />{t}
               </span>
             )) : null}
           </div>

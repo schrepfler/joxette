@@ -14,6 +14,7 @@
 @import "@fontsource/dm-mono/index.css";
 
 :root {
+  color-scheme: light;
   /* ── type families ─────────────────────────────────────────────────── */
   --font-display: "Montserrat Variable", "Montserrat", ui-sans-serif, sans-serif;
   --font-body:    "DM Sans Variable", "DM Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
@@ -169,6 +170,7 @@
 /* ── colour — DARK ───────────────────────────────────────────────────────── */
 :root[data-theme="dark"],
 :root.dark {
+  color-scheme: dark;
   --surface-paper:   #111827;
   --surface-sunken:  #0d1117;
   --surface-raised:  #1f2937;
@@ -210,6 +212,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not(.light) {
+    color-scheme: dark;
     --surface-paper:   #111827;
     --surface-sunken:  #0d1117;
     --surface-raised:  #1f2937;

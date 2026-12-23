@@ -1,6 +1,6 @@
 import { useId, type CSSProperties } from 'react'
 import type { SolModelRow } from '../../api/client'
-import { SOL_NEUTRAL, type SolTagColor } from '../sol-colors'
+import { SOL_NEUTRAL, washCss, type SolTagColor } from '../sol-colors'
 import type { StepHighlight } from '../stream/sequenceLayout'
 import { compactDuration } from '../stream/streamDraw'
 import '../stream/stream.css'
@@ -135,7 +135,7 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
               {reach && <>
                 <span style={{ ...nowrap, width: PERCENT_WIDTH, textAlign: 'right' }}>{`${reach.percent}%`}</span>
                 <span className="sv-visually-hidden"> of scanned sequences, </span>
-                <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: SOL_NEUTRAL.wash }}>
+                <span aria-hidden style={{ width: BAR_WIDTH, height: 8, flex: 'none', background: washCss(SOL_NEUTRAL) }}>
                   <span style={{ display: 'block', width: `${reach.percent}%`, height: '100%', background: color.strong }} />
                 </span>
                 <span style={{ ...secondary, ...nowrap, width: COUNT_WIDTH }}>{reach.count}</span>

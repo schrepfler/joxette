@@ -1,6 +1,6 @@
 import { interpolateRgb } from 'd3-interpolate'
 import type { SolSunburstNode } from '../../api/client'
-import { SOL_NEUTRAL, SOL_SUFFIX_GREY, type SolTagColor } from '../sol-colors'
+import { SOL_NEUTRAL, suffixGrey, washOn, type SolTagColor } from '../sol-colors'
 import type { StepHighlight } from './sequenceLayout'
 import { colourIndex } from './streamDraw'
 
@@ -137,20 +137,20 @@ export function afterTag(root: SolSunburstNode, focusId: number): boolean {
 /** `focusAfterTag`: {@link afterTag} of the layout's focus (a tag above the focus is not in `arc.path`). */
 export function arcFill(
   arc: SunArc, mode: SunColourMode, tagColors: Record<string, SolTagColor>,
-  palette: string[], target: string | null, focusAfterTag = false,
+  palette: string[], target: string | null, focusAfterTag = false, dark = false,
 ): string {
   const node = arc.node
   if (mode === 'event') return palette[colourIndex(node.name, palette.length)]
   if (mode === 'reach' && target) {
     const end = tagColors[target]?.strong ?? SOL_NEUTRAL.strong
     const share = node.count > 0 ? (node.reaches[target] ?? 0) / node.count : 0
-    return interpolateRgb(SOL_NEUTRAL.wash, end)(share)
+    return interpolateRgb(washOn(SOL_NEUTRAL, dark), end)(share)
   }
   if (node.kind === 'tag') return tagColors[node.name]?.strong ?? SOL_NEUTRAL.strong
-  if (node.kind === 'gap') return SOL_NEUTRAL.wash
+  if (node.kind === 'gap') return washOn(SOL_NEUTRAL, dark)
   // an event after a tag on its path is a suffix event, one before every tag a prefix event
   const suffix = focusAfterTag || arc.path.slice(0, -1).some(n => n.kind === 'tag')
-  return suffix ? SOL_SUFFIX_GREY : SOL_NEUTRAL.strong
+  return suffix ? suffixGrey(dark) : SOL_NEUTRAL.strong
 }
 
 export function moveArc(
@@ -176,6 +176,9 @@ export function moveArc(
 /** Radial arc labels need at least this ring width. */
 const INK_DARK = '#1c1917'
 const INK_LIGHT = '#ffffff'
+
+/** Whether a page colour is a dark one, by the ink it takes. */
+export const isDarkPage = (paper: string): boolean => inkFor(paper, INK_DARK) === INK_LIGHT
 
 /** Label ink for a fill: dark on light fills, white on dark ones; `fallback` when the fill can't be parsed. */
 export function inkFor(fill: string, fallback: string): string {

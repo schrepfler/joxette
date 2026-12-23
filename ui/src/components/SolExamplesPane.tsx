@@ -17,7 +17,7 @@ import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { cassettesApi, type EntityRecord, type SolSequenceExample } from '../api/client'
 import { JsonView } from './JsonView'
-import { SOL_NEUTRAL, type SolTagColor } from './sol-colors'
+import { SOL_NEUTRAL, washCss, type SolTagColor } from './sol-colors'
 import { segmentSequence, type SolSequenceSegment } from './sol-sequence-segments'
 import { decodeB64, tryParseValue } from '../lib/encoding'
 
@@ -415,7 +415,7 @@ function ExampleRow({
                     <EventChip
                       key={j}
                       name={name}
-                      wash={seg.tag ? color?.wash : undefined}
+                      wash={color && washCss(color)}
                       focused={focused === absIdx}
                       chipRef={el => { chipRefs.current[absIdx] = el }}
                       onClick={() => onChipClick(absIdx)}

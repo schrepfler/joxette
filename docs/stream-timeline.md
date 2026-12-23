@@ -605,7 +605,7 @@ by the fill's luminance); a step axis on top and a count axis (0 … focus count
 columns are at least 72 px wide and the chart scrolls sideways beyond that, keeping the selected or
 keyboard-focused bar in view; clicking column 0 zooms out. **Radial** is the
 sunburst below (8 rings), with horizontal labels on arcs that hold them. In both, when colouring by tag, prefix events are
-grey and suffix events (after a tag on their path, also above the zoom focus) a lighter grey; both charts are centred in the
+grey and suffix events (after a tag on their path, also above the zoom focus) a lighter grey (in the dark theme a darker one, nearer the page); both charts are centred in the
 panel. Selection, zoom, hover, the breadcrumb, the hidden list and the node menus are shared: switching chart keeps them, and
 a selected node the new chart can't draw at that zoom is revealed (or, when too thin for either chart, its nearest drawable
 ancestor is selected). "Show in Paths" reveals within 12 levels in Tree, 8 in

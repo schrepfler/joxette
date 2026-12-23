@@ -2,7 +2,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { buildTagColors, SOL_TAG_PALETTE } from './sol-colors'
+import { buildTagColors, SOL_TAG_PALETTE, washCss } from './sol-colors'
 import { SolExamplesPane } from './SolExamplesPane'
 import type { SolSequenceExample } from '../api/client'
 import { EXAMPLE_EXTRAS, withWholePiece } from './sol-editor/testFixtures'
@@ -48,8 +48,8 @@ describe('SolExamplesPane colors', () => {
     const aChip = screen.getByRole('button', { name: 'footballMatchDetails' })
     const bChip = screen.getByRole('button', { name: 'footballMatchSummary' })
 
-    expect(aChip.style.background).toBe(asBg(SOL_TAG_PALETTE[0].wash))
-    expect(bChip.style.background).toBe(asBg(SOL_TAG_PALETTE[1].wash))
+    expect(aChip.style.background).toBe(asBg(washCss(SOL_TAG_PALETTE[0])))
+    expect(bChip.style.background).toBe(asBg(washCss(SOL_TAG_PALETTE[1])))
   })
 })
 

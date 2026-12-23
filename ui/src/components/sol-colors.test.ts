@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildTagColors, extractPatternTags, resolveTagOrder, SOL_NEUTRAL, SOL_TAG_PALETTE } from './sol-colors'
+import { SOL_NEUTRAL, SOL_TAG_PALETTE, buildTagColors, extractPatternTags, resolveTagOrder, washOn } from './sol-colors'
 
 describe('extractPatternTags', () => {
   it('extracts bare event names in pattern order', () => {
@@ -82,5 +82,24 @@ describe('resolveTagOrder', () => {
     // The displayed result still has A/B spans, so colors must stay pinned to A/B.
     expect(resolveTagOrder('match A(event_a) >> * >> C(event_c)', ['A', 'B']))
       .toEqual(['A', 'B'])
+  })
+})
+
+describe('dark theme', () => {
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((c) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: number[], b: number[]) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+  const parse = (css: string) => css.match(/\d+/g)!.map(Number)
+
+  it.each([...SOL_TAG_PALETTE, SOL_NEUTRAL])('text reads on the dark wash of $strong, and the light one is unchanged', (c) => {
+    // --ink-primary and --ink-secondary of the dark theme
+    expect(contrast(parse(washOn(c, true)), [249, 250, 251])).toBeGreaterThan(7)
+    expect(contrast(parse(washOn(c, true)), [209, 213, 219])).toBeGreaterThan(4.5)
+    expect(washOn(c, false)).toBe(c.wash)
   })
 })

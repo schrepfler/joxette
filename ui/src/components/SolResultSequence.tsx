@@ -23,7 +23,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { EntityRecord, SolTagSpan } from '../api/client'
 import { EventChip, SpanHeader, GapHeader, HEADER_H } from './SolExamplesPane'
-import { SOL_NEUTRAL, type SolTagColor } from './sol-colors'
+import { SOL_NEUTRAL, washCss, type SolTagColor } from './sol-colors'
 import { segmentSequence, flattenSequence } from './sol-sequence-segments'
 
 interface Props {
@@ -147,7 +147,7 @@ export function SolResultSequence({ records, tags, tagColors, onOpenEvent, highl
                           : <div style={{ height: HEADER_H }} />}
                         <EventChip
                           name={item.name}
-                          wash={item.segmentTag ? (tagColors[item.segmentTag] ?? SOL_NEUTRAL).wash : undefined}
+                          wash={item.segmentTag ? washCss(tagColors[item.segmentTag] ?? SOL_NEUTRAL) : undefined}
                           focused={focusedPos === vi.index}
                           chipRef={() => {}}
                           onClick={() => { setFocusedPos(vi.index); onOpenEvent(item.index) }}

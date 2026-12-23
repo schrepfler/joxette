@@ -145,7 +145,7 @@ describe('SunburstCanvas tree chart', () => {
     setup({ chart: 'tree', tagColors: buildTagColors(['a', 'SUFFIX']) })
     const swatch = (name: string) => Array.from(document.querySelectorAll('.sb-legend-item'))
       .find(i => i.textContent === name)!.querySelector<HTMLElement>('.sb-swatch')!.style.background
-    expect(swatch('SUFFIX')).toBe('rgb(201, 195, 188)')
+    expect(swatch('SUFFIX')).toContain('rgb(201, 195, 188)')
   })
 
   it('chartGroupSwitchesBetweenTreeAndRadial', () => {

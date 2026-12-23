@@ -5,12 +5,13 @@
  * blue in the results).
  */
 
+import { interpolateRgb } from 'd3-interpolate'
 import { patternLabels, patternTags } from './sol-editor/solEdits'
 
 export interface SolTagColor {
   /** Saturated colour: span label background, editor underline. */
   strong: string
-  /** Light wash: covered chip background, editor token background. */
+  /** Light wash: covered chip background, editor token background. For a light page: draw {@link washOn} or {@link washCss}. */
   wash: string
 }
 
@@ -30,6 +31,26 @@ export const SOL_TAG_PALETTE: SolTagColor[] = [
 export const SOL_NEUTRAL: SolTagColor = { strong: '#9a938b', wash: '#ece9e5' }
 /** Suffix events (after a tag) in the paths charts: lighter than prefix events, darker than gaps. */
 export const SOL_SUFFIX_GREY = '#c9c3bc'
+
+/** `--surface-paper` in the dark theme. */
+const DARK_PAPER = '#111827'
+const darkMixes = new Map<string, string>()
+/** `share` of the colour over dark paper; kept, since the canvases ask for every chip they draw. */
+function onDark(colour: string, share: number): string {
+  const key = `${colour}|${share}`
+  let mix = darkMixes.get(key)
+  if (mix === undefined) darkMixes.set(key, mix = interpolateRgb(DARK_PAPER, colour)(share))
+  return mix
+}
+
+/** The wash for a canvas on a light or dark page: as quiet against dark paper as the light one is against white. */
+export const washOn = (c: SolTagColor, dark: boolean): string => dark ? onDark(c.strong, 0.35) : c.wash
+/** The wash as CSS, which follows the theme's `color-scheme`. */
+export const washCss = (c: SolTagColor): string => `light-dark(${c.wash}, ${washOn(c, true)})`
+
+/** {@link SOL_SUFFIX_GREY} for the page: between a prefix event and a gap in both themes. */
+export const suffixGrey = (dark: boolean): string => dark ? onDark(SOL_NEUTRAL.strong, 0.65) : SOL_SUFFIX_GREY
+export const SUFFIX_GREY_CSS = `light-dark(${SOL_SUFFIX_GREY}, ${suffixGrey(true)})`
 
 const IMPLICIT = new Set(['PREFIX', 'SUFFIX', 'SEQ', 'MATCHED'])
 

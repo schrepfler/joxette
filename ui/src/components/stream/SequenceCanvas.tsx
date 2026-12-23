@@ -12,7 +12,8 @@ import {
   type SeqView, type SequenceLayout, type SplitView, type StepHighlight,
 } from './sequenceLayout'
 import { FADED_ALPHA, readStreamColors, snap, type Size, type StreamColors } from './streamDraw'
-import { inkFor } from './sunburstLayout'
+import { inkFor, isDarkPage } from './sunburstLayout'
+import { washOn } from '../sol-colors'
 
 export interface SequenceCanvasProps {
   examples: SolSequenceExample[]
@@ -307,6 +308,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
     const ctx = baseRef.current?.getContext('2d')
     if (!ctx || stageW === 0 || stageH === 0) return
     const { colors, mono } = theme
+    const dark = isDarkPage(colors.bg)
     const dpr = size.dpr
     ctx.globalAlpha = 1
     ctx.fillStyle = colors.bg
@@ -338,7 +340,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         ctx.fillStyle = b.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.barTop, dpr), snap(b.w, dpr), m.barH)
         if (m.labels) {
-          ctx.fillStyle = colors.bg
+          ctx.fillStyle = dark ? inkFor(b.colour.strong, colors.text) : colors.bg
           ctx.fillText(fit(ctx, b.label, b.w - 6), x + 3, y0 + m.barTop + m.barH / 2)
         }
       }
@@ -348,7 +350,7 @@ export function SequenceCanvas(props: SequenceCanvasProps) {
         if (x + c.w < hw || x > stageW) continue
         const fold = c.el.kind === 'fold'
         ctx.globalAlpha = alphaFor(on, c.step, c.removed)
-        ctx.fillStyle = m.labels ? c.colour.wash : c.colour.strong
+        ctx.fillStyle = m.labels ? washOn(c.colour, dark) : c.colour.strong
         ctx.fillRect(snap(x, dpr), snap(y0 + m.chipTop, dpr), snap(c.w, dpr), m.chipH)
         if (m.labels) {
           ctx.strokeStyle = fold ? colors.muted : colors.grid
