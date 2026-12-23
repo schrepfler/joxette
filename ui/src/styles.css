@@ -423,6 +423,31 @@ button, a {
 .jx-tabs-bar > .jx-tabs { border-bottom: 0; margin-right: auto; }
 .jx-tabs-bar > :not(.jx-tabs) { margin-bottom: 4px; }
 
+/* a radio group drawn as segments: `.jx-seg-option` labels around visually hidden radios */
+.jx-seg-option:has(input:checked) { background: var(--surface-paper); color: var(--ink-primary); box-shadow: var(--shadow-xs), 0 0 0 1px var(--rule); }
+.jx-seg-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+/* ── Stream editor: its dialogs, the forms under a step, and the menus on an event or a step ── */
+.sol-menu, .sol-dialog, .sol-inline { font-size: 0.8125rem; line-height: 1.45; }
+.sol-dialog code, .sol-inline code { font-size: 0.75rem; }
+.sol-dialog .jx-input-box, .sol-inline .jx-input-box { padding: 5px 8px; font-size: 0.8125rem; }
+.sol-inline {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 4px 0 6px 14px; padding: 10px 12px; border: 1px solid var(--rule);
+  border-radius: var(--radius-sm); background: var(--surface-raised); overflow-wrap: anywhere;
+}
+.sol-inline-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sol-inline-note { font-size: 0.75rem; color: var(--ink-secondary); }
+.sol-inline-actions { display: flex; gap: 6px; margin-left: auto; }
+.sol-inline code { padding: 0; background: none; }
+.sol-menu {
+  padding: 4px; border: 1px solid var(--rule-strong); border-radius: var(--radius-sm); background: var(--surface-paper);
+  color: var(--ink-primary); font-family: var(--font-body);
+}
+.sol-menu-label { padding: 4px 8px 2px; font-size: 0.6875rem; color: var(--ink-secondary); }
+.sol-menu [role="menuitem"] { display: grid; gap: 1px; padding: 4px 8px; border-radius: var(--radius-sm); outline: none; }
+.sol-menu [role="menuitem"][data-highlighted] { background: var(--ink-wash); }
+.sol-menu code { padding: 0; background: none; font-size: 0.6875rem; color: var(--ink-secondary); }
+
 /* ── Notice (design/primitives/Notice) ─────────────────────────────── */
 .jx-notice {
   display: flex; align-items: center; gap: var(--space-3); padding: 8px 12px; border-radius: var(--radius-sm);

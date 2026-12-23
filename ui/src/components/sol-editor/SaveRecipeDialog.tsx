@@ -52,7 +52,7 @@ export function SaveRecipeDialog({ draft, taken, onClose }: {
   })
 
   return (
-    <ModalDialog title="Save as recipe" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
+    <ModalDialog className="jx-modal sol-dialog" title="Save as recipe" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
       <form onSubmit={submit} style={{ display: 'grid', gap: 10, gridTemplateColumns: 'minmax(0, 1fr)' }}>
         <label style={{ display: 'grid', gap: 4 }}>
           <span>Name</span>

@@ -11,6 +11,8 @@ import { Scissors, Timer } from 'lucide-react'
 import { Button } from '../../design/primitives'
 import { modelChain } from './modelChain'
 
+type ModelAction = 'Cut' | 'Cap…' | 'Scale…' | 'From here on…'
+
 export interface SequenceModelPanelProps {
   ctx: MenuContext
   tagColors: Record<string, SolTagColor>
@@ -19,6 +21,8 @@ export interface SequenceModelPanelProps {
   /** The step drawn highlighted in the result tabs; its name button is pressed. */
   highlight: StepHighlight | null
   onHighlight(h: StepHighlight | null): void
+  /** A form for one step, shown under its row; above the steps when it is for none of them. `by`: the action it was opened with. */
+  form?: { target: ElementRef | 'PREFIX' | 'SUFFIX' | null; by?: ModelAction; node: ReactNode } | null
   /** Shows a heading that says what the numbers cover, where the tab beside the model covers something else. */
   extentNote?: string
   /** Why the steps can't be highlighted: their name buttons are disabled with this reason. */
@@ -37,18 +41,31 @@ const COUNT_WIDTH = 38
 const secondary = { color: 'var(--ink-secondary)' }
 const nowrap: CSSProperties = { flex: 'none', whiteSpace: 'nowrap' }
 
-export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight, extentNote, highlightOff }: SequenceModelPanelProps) {
+export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight, onHighlight, form, extentNote, highlightOff }: SequenceModelPanelProps) {
   const uid = useId()
   const { model, totalSequences } = ctx.result
   if (model.length === 0) {
     return (
-      <p style={{ ...secondary, fontSize: 13 }}>
-        {totalSequences === 0 ? 'No sequences in this window' : 'Add a match to the query to see its steps'}
-      </p>
+      <>
+        {form?.node}
+        <p style={{ ...secondary, fontSize: 13 }}>
+          {totalSequences === 0 ? 'No sequences in this window' : 'Add a match to the query to see its steps'}
+        </p>
+      </>
     )
   }
   const stale = isStale(ctx)
   const steps = modelChain(model, totalSequences, ctx.result.matchedSequences)
+
+  const holdsForm = (row: SolModelRow | null): boolean => {
+    const target = form?.target
+    if (!row || !target) return false
+    return typeof target === 'string' ? row.kind === target.toLowerCase()
+      : row.sourceStart === target.sourceStart && row.sourceEnd === target.sourceEnd
+  }
+  const formAt = form ? steps.findIndex((s) => holdsForm(s.row)) : -1
+  // an item of its own with a fixed key: what was typed stays when a new preview moves the step
+  const formItem = form && <li key="form" style={{ listStyle: 'none' }}>{form.node}</li>
 
   const actions = (row: SolModelRow, i: number, name: string) => {
     const implicit = row.kind === 'prefix' || row.kind === 'suffix'
@@ -61,12 +78,13 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
     const cut = target !== null && !reason ? timingEdit(ctx.query, target, 'this', { kind: 'cut' }) : null
     const cutReason = reason ?? (cut && isRefusal(cut) ? cut.refused : undefined)
     // Disabled buttons stay focusable (aria-disabled) and point at their reason, so keyboard and screen-reader users get it.
-    const action = (label: string, text: ReactNode, why: string | undefined, onClick: () => void) => {
+    const action = (label: ModelAction, text: ReactNode, why: string | undefined, onClick: () => void) => {
       const whyId = `${uid}-${i}-${label}`
       return <>
         <Button type="button" style={{ padding: '4px 7px' }} size="sm"
           aria-label={`${label} ${what}`} aria-disabled={why !== undefined ? true : undefined}
           aria-describedby={why !== undefined ? whyId : undefined} title={why}
+          aria-expanded={label === 'Cut' ? undefined : form?.by === label && holdsForm(row)}
           onClick={() => { if (why === undefined) onClick() }}>{text}</Button>
         {why !== undefined && <span id={whyId} className="sv-visually-hidden">{why}</span>}
       </>
@@ -85,7 +103,8 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
   const list = (
     <ul aria-label="Sequence model" style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 2 }}
       onKeyDown={(e) => { if (e.key === 'Escape' && highlight !== null && !highlightOff) onHighlight(null) }}>
-      {steps.map((step, i) => {
+      {/* one array, above the steps included: the form moves between places without being made anew */}
+      {[formAt < 0 && formItem, ...steps.flatMap((step, i) => {
         const { row, reach } = step
         const color = (row?.label && tagColors[row.label]) || SOL_NEUTRAL
         const target: StepHighlight | null = row === null ? null
@@ -102,7 +121,7 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
           && reach.count < steps.slice(0, i).flatMap((s) => s.reach ?? []).at(-1)!.count
           ? NOT_MATCHED_WHY : undefined
         const buttons = row && actions(row, i - 1, step.name)
-        return (
+        const item = (
           <li key={i} title={why} aria-describedby={why ? `${uid}-why` : undefined} style={{ fontSize: 13 }}>
             {i > 0 && <div aria-hidden style={{ ...secondary, lineHeight: 1, marginBottom: 2 }}>↓</div>}
             <div data-line="1" style={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', columnGap: GAP }}>
@@ -133,7 +152,8 @@ export function SequenceModelPanel({ ctx, tagColors, onEdit, onTiming, highlight
             {why && <span id={`${uid}-why`} className="sv-visually-hidden">{why}</span>}
           </li>
         )
-      })}
+        return i === formAt ? [item, formItem] : [item]
+      })]}
     </ul>
   )
   return (

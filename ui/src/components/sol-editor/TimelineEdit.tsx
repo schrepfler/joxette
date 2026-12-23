@@ -125,7 +125,7 @@ export function TimelineEdit({ ctx, example, selected, labels, onEdit, onUndo, o
         </details>
       )}
       {asking && (
-        <ModalDialog title="Send messages again?" onClose={() => setAsking(null)}>
+        <ModalDialog className="jx-modal sol-dialog" title="Send messages again?" onClose={() => setAsking(null)}>
           <p style={{ marginTop: 0 }}>
             {`A replay will send these messages more than once: ${asking.count} in this session, and the same steps in every other one. `
               + 'A consumer may treat them as duplicates.'}

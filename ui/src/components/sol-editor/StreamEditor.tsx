@@ -827,6 +827,37 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       ? r.kind === timing.target.toLowerCase()
       : r.sourceStart === timing.target.sourceStart && r.sourceEnd === timing.target.sourceEnd) ?? null
     : null
+  const timingKey = timing && `${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.element ?? timing.target.sourceStart}`
+  /** The open form, under its step in the model. */
+  const stepForm = timing ? {
+    target: timing.target,
+    by: timing.scope === 'from-here' ? 'From here on…' as const : timing.rule === 'cap' ? 'Cap…' as const : timing.rule === 'scale' ? 'Scale…' as const : undefined,
+    node: (
+      <TimingPanel key={timingKey}
+        target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule} scan={scan}
+        onApply={(edit) => {
+          const { target } = timing
+          const place = typeof target === 'string' ? target === 'PREFIX' ? 'prefix' : 'suffix' : target.kind
+          applyEdit(edit, { place, target, event: null })
+          setTiming(null)
+        }}
+        onCancel={() => setTiming(null)} />
+    ),
+  } : recipeForm ? {
+    target: recipeForm.click.target,
+    node: (
+      <RecipePanel key={recipeForm.serial} recipe={recipeForm.recipe} click={recipeForm.click} query={query} hints={hints}
+        scan={scan}
+        stale={recipeForm.at !== query}
+        onAdd={(edit) => {
+          const { click, at } = recipeForm
+          // a step's offsets are of no use in a newer text
+          applyEdit(edit, at === query || typeof click.target === 'string' ? click : { ...click, target: null })
+          setRecipeForm(null)
+        }}
+        onCancel={() => setRecipeForm(null)} />
+    ),
+  } : null
 
   const renameEdit = rename && rename.el.label ? renameTag(query, rename.el.label, rename.value.trim()) : null
 
@@ -914,41 +945,24 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
               {error.message}
             </div>
           )}
-          {timing && (
-            <TimingPanel key={`${timing.scope}:${timing.rule ?? ''}:${typeof timing.target === 'string' ? timing.target : timing.element ?? timing.target.sourceStart}`}
-              target={timing.target} scope={timing.scope} query={query} row={timingRow} initialKind={timing.rule} scan={scan}
-              onApply={(edit) => {
-                const { target } = timing
-                const place = typeof target === 'string' ? target === 'PREFIX' ? 'prefix' : 'suffix' : target.kind
-                applyEdit(edit, { place, target, event: null })
-                setTiming(null)
-              }}
-              onCancel={() => setTiming(null)} />
-          )}
-          {recipeForm && (
-            <RecipePanel key={recipeForm.serial} recipe={recipeForm.recipe} click={recipeForm.click} query={query} hints={hints}
-              scan={scan}
-              stale={recipeForm.at !== query}
-              onAdd={(edit) => {
-                const { click, at } = recipeForm
-                // a step's offsets are of no use in a newer text
-                applyEdit(edit, at === query || typeof click.target === 'string' ? click : { ...click, target: null })
-                setRecipeForm(null)
-              }}
-              onCancel={() => setRecipeForm(null)} />
-          )}
           {text !== null && (
-          <EditorSideTabs query={query} hints={hints} events={typesQuery.data ?? []} history={history}
+          <EditorSideTabs modelForm={timingKey ?? (recipeForm ? `recipe:${recipeForm.serial}` : null)} query={query} hints={hints} events={typesQuery.data ?? []} history={history}
             onClearHistory={() => { clearHistory(entityType); setHistory([]) }}
             onInsert={(make) => editorRef.current?.insert(make)}
             onRestore={(q) => editorRef.current?.apply([{ from: 0, to: query.length, insert: q }])}>
           {ctx && (
-            <div style={{ opacity: notCurrent ? 0.6 : 1 }}>
-              <SequenceModelPanel ctx={ctx} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
+            <div style={{ opacity: notCurrent && !stepForm ? 0.6 : 1 }}>
+              <SequenceModelPanel ctx={ctx} form={stepForm} tagColors={tagColors} highlight={highlight} onHighlight={setHighlight}
                 extentNote={onTable ? `first ${numberText(ctx.result.totalSequences)} scanned` : undefined}
                 highlightOff={onTable ? HIGHLIGHT_OFF : undefined}
                 onEdit={(edit) => editorRef.current?.apply(edit.changes)}
                 onTiming={(target, scope, rule) => {
+                  // the button of the open form closes it
+                  if (timing && timing.scope === scope && timing.rule === rule && timing.element === elementOf(target)
+                    && (typeof target !== 'string' || target === timing.target)) {
+                    setTiming(null)
+                    return
+                  }
                   if (document.activeElement instanceof HTMLElement) returnTo.current = { node: document.activeElement }
                   openTiming({ target, element: elementOf(target), scope, rule })
                 }} />
@@ -1043,7 +1057,7 @@ export function StreamEditor({ entityType, stream }: { entityType: string; strea
       )}
 
       {rename && (
-        <ModalDialog title="Rename tag" onClose={() => setRename(null)}>
+        <ModalDialog className="jx-modal sol-dialog" title="Rename tag" onClose={() => setRename(null)}>
           <label style={{ display: 'grid', gap: 4 }}>
             <span>New name</span>
             <input className="jx-input-box" aria-label="New name" value={rename.value} style={{ fontFamily: 'var(--font-mono)' }}

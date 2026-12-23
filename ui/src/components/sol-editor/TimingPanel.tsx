@@ -42,6 +42,13 @@ export interface TimingPanelProps {
   onCancel(): void
 }
 
+/** The form's accessible name. */
+function titleOf(target: TimingPanelProps['target'], scope: TimingScope, row: SolModelRow | null): string {
+  const name = target === 'PREFIX' ? 'the prefix' : target === 'SUFFIX' ? 'the suffix' : row?.label ?? (row?.kind === 'gap' ? 'an unnamed step' : null)
+  if (scope === 'this') return `Timing for ${name ?? 'this step'}`
+  return `Timing from ${name ?? 'here'} on`
+}
+
 export function TimingPanel({ target, scope, query, row, initialKind = 'cap', scan, onApply, onCancel }: TimingPanelProps) {
   const [kind, setKind] = useState<Kind>(initialKind)
   const [duration, setDuration] = useState('2s')
@@ -88,72 +95,62 @@ export function TimingPanel({ target, scope, query, row, initialKind = 'cap', sc
   // Without a parameter the same edit works: the refusal is about its name.
   const nameRefused = refusal !== null && isWait && useParam && rule !== null
     && !isRefusal(timingEdit(query, target, scope, { ...rule, param: undefined } as TimingRule))
-  const hints = row && (row.medianOriginalMs !== null || row.p90OriginalMs !== null)
-    ? [row.medianOriginalMs !== null ? `median ${formatSolDuration(row.medianOriginalMs)}` : null,
-      row.p90OriginalMs !== null ? `p90 ${formatSolDuration(row.p90OriginalMs)}` : null].filter(Boolean).join(' · ')
-    : null
+  const text = kind === 'scale' ? factor : duration
+  const title = titleOf(target, scope, row)
 
   return (
-    <div ref={rootRef} role="dialog" aria-label="Timing" className="sol-timing-panel"
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() } }}
-      style={{ background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360 }}>
-      <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{scope === 'this' ? 'This element' : 'From here on'}</div>
-      <div role="radiogroup" aria-label="Rule" style={{ display: 'grid', gap: 4 }}>
-        {RULES.map((r) => (
-          <label key={r.kind} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input type="radio" name={`${id}-rule`} checked={kind === r.kind} onChange={() => setKind(r.kind)} />
-            {r.label}
-          </label>
-        ))}
+    <div ref={rootRef} role="group" aria-label={title} className="sol-inline"
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCancel() } }}>
+      {scope === 'from-here' && <div style={{ fontWeight: 600 }}>{title}</div>}
+      <div className="sol-inline-line">
+        {/* radios drawn as <Segmented>: the arrow keys move between the rules */}
+        <div role="radiogroup" aria-label="Rule" className="jx-seg-frame">
+          {RULES.map((r) => (
+            <label key={r.kind} className="jx-seg-option">
+              <input type="radio" className="sv-visually-hidden" name={`${id}-rule`} checked={kind === r.kind} onChange={() => setKind(r.kind)} />
+              {r.label}
+            </label>
+          ))}
+        </div>
+        {kind !== 'cut' && (
+          <input className="jx-input-box" aria-label={isWait ? 'Duration' : 'Factor'} value={text} aria-invalid={problem !== null}
+            onChange={(e) => (isWait ? setDuration : setFactor)(e.target.value)} style={{ width: 76, fontFamily: 'var(--font-mono)' }} />
+        )}
+        {isWait && longest > 0 && (
+          <input type="range" aria-label="Duration, up to the recorded waits" min={0} max={SLIDER_STEPS} step={1}
+            value={Math.min(SLIDER_STEPS, Math.round(Math.sqrt((typedMs ?? 0) / longest) * SLIDER_STEPS))}
+            aria-valuetext={duration} style={{ flex: '1 1 90px', minWidth: 0 }}
+            // squared: the short waits, which most rules want, get most of the slider
+            onChange={(e) => setDuration(formatSolDuration(roundMs((Number(e.target.value) / SLIDER_STEPS) ** 2 * longest)))} />
+        )}
       </div>
       {isWait && (
-        <>
-          <label style={{ display: 'grid', gap: 2 }}>
-            <span>Duration</span>
-            <input className="jx-input-box" value={duration} onChange={(e) => setDuration(e.target.value)} aria-invalid={problem !== null}
-              style={{ fontFamily: 'var(--font-mono)' }} />
-          </label>
-          {longest > 0 && (
-            <input type="range" aria-label="Duration, up to the recorded waits" min={0} max={SLIDER_STEPS} step={1}
-              value={Math.min(SLIDER_STEPS, Math.round(Math.sqrt((typedMs ?? 0) / longest) * SLIDER_STEPS))}
-              aria-valuetext={duration}
-              // squared: the short waits, which most rules want, get most of the slider
-              onChange={(e) => setDuration(formatSolDuration(roundMs((Number(e.target.value) / SLIDER_STEPS) ** 2 * longest)))} />
-          )}
+        <div className="sol-inline-line">
           <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <input type="checkbox" checked={useParam} onChange={(e) => setUseParam(e.target.checked)} />
             Use a parameter
           </label>
           {useParam && (
-            <label style={{ display: 'grid', gap: 2 }}>
-              <span>Parameter name</span>
-              <input className="jx-input-box" value={paramName} onChange={(e) => setTypedName(e.target.value)} aria-invalid={nameRefused}
-                autoComplete="off" spellCheck={false} style={{ fontFamily: 'var(--font-mono)' }} />
-            </label>
+            <input className="jx-input-box" aria-label="Parameter name" value={paramName} onChange={(e) => setTypedName(e.target.value)}
+              aria-invalid={nameRefused} autoComplete="off" spellCheck={false} style={{ width: 120, fontFamily: 'var(--font-mono)' }} />
           )}
-        </>
-      )}
-      {kind === 'scale' && (
-        <label style={{ display: 'grid', gap: 2 }}>
-          <span>Factor</span>
-          <input className="jx-input-box" value={factor} onChange={(e) => setFactor(e.target.value)} aria-invalid={problem !== null}
-            style={{ fontFamily: 'var(--font-mono)' }} />
-        </label>
-      )}
-      {hints && <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{hints}</div>}
-      {preview.map((line, i) => <code key={i} style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-primary)' }}>{line}</code>)}
-      {effect !== null && (
-        <div role="status" data-testid="timing-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>
-          {effect === 'loading' ? 'Measuring the effect…' : effect === 'failed' ? "The effect couldn't be measured"
-            : `First ${effect.scanned} entities replay in ${compactDuration(effect.after)} instead of ${compactDuration(effect.before)}`}
         </div>
       )}
+      {preview.map((line, i) => <code key={i}>{line}</code>)}
       {error && <div role="alert" style={{ color: 'var(--signal-error-ink)', fontSize: 12 }}>{error}</div>}
-      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-        <Button type="button" size="sm" onClick={onCancel}>Cancel</Button>
-        <Button type="button" size="sm" variant="primary"
-          disabled={error !== null || !edit || isRefusal(edit)}
-          onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</Button>
+      <div className="sol-inline-line">
+        {effect !== null && (
+          <span role="status" data-testid="timing-effect" className="sol-inline-note">
+            {effect === 'loading' ? 'Measuring the effect…' : effect === 'failed' ? "The effect couldn't be measured"
+              : `First ${effect.scanned} entities replay in ${compactDuration(effect.after)} instead of ${compactDuration(effect.before)}`}
+          </span>
+        )}
+        <span className="sol-inline-actions">
+          <Button type="button" size="sm" onClick={onCancel}>Cancel</Button>
+          <Button type="button" size="sm" variant="primary"
+            disabled={error !== null || !edit || isRefusal(edit)}
+            onClick={() => { if (edit && !isRefusal(edit)) onApply(edit) }}>Apply</Button>
+        </span>
       </div>
     </div>
   )

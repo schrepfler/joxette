@@ -1,5 +1,5 @@
 // The tabs under the query: its steps, the events and fields it can use, and the queries tried before.
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { SolHints } from '../../api/client'
 import { eventsOfTag } from '../sol-hints'
 import { Button } from '../../design/primitives'
@@ -11,6 +11,8 @@ type Tab = typeof TABS[number]['id']
 export interface EditorSideTabsProps {
   /** The sequence model. */
   children: ReactNode
+  /** Names the form open in the model: a new one brings the Model tab up, and the form outlives a look at another tab. */
+  modelForm?: string | null
   query: string
   hints?: SolHints
   /** Event names, for when no message was sampled. */
@@ -39,9 +41,10 @@ export function fieldInsert(query: string, event: string, field: string, before:
   return tag === undefined ? field : `${tag}[0].${field}`
 }
 
-export function EditorSideTabs({ children, query, hints, events, history, onClearHistory, onInsert, onRestore }: EditorSideTabsProps) {
+export function EditorSideTabs({ children, modelForm = null, query, hints, events, history, onClearHistory, onInsert, onRestore }: EditorSideTabsProps) {
   const id = useId()
   const [tab, setTab] = useState<Tab>('model')
+  useEffect(() => { if (modelForm !== null) setTab('model') }, [modelForm])
   const [chosen, setChosen] = useState<string | null>(null)
   const sampled = hints?.events ?? []
   const listed = sampled.length > 0 ? sampled.map((e) => e.name) : events
@@ -66,7 +69,7 @@ export function EditorSideTabs({ children, query, hints, events, history, onClea
         ))}
       </div>
       <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-${tab}`} style={{ display: 'grid', gap: 6, minWidth: 0 }}>
-        {tab === 'model' && children}
+        {(tab === 'model' || modelForm !== null) && <div hidden={tab !== 'model'}>{children}</div>}
         {tab === 'events' && (listed.length === 0 ? <p style={quiet}>No events known yet</p> : (
           <ul aria-label="Events" style={list}>
             {listed.map((e) => (

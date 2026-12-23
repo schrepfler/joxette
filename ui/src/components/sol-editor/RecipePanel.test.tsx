@@ -63,7 +63,7 @@ const applied = (query: string, edit: SolEdit) => [...edit.changes].sort((a, b) 
 describe('RecipePanel', () => {
   it('has one labelled control per blank in template order, the first one focused', () => {
     open(builtIn('keep-where'))
-    const dialog = screen.getByRole('dialog', { name: 'Keep only entities where' })
+    const dialog = screen.getByRole('group', { name: 'Keep only entities where' })
     expect([...dialog.querySelectorAll('label')].map((l) => l.firstChild!.textContent)).toEqual(['field', 'is', 'value'])
     expect(document.activeElement).toBe(input('field'))
     expect(input('is').value).toBe('=')
@@ -149,7 +149,7 @@ describe('RecipePanel', () => {
     for (const [label, value] of Object.entries(typed)) type(label, value as string)
     expect(add().disabled).toBe(true)
     expect(screen.getByTestId('recipe-problem').textContent).toBe(reason)
-    fireEvent.keyDown(screen.getByRole('dialog').querySelector('input')!, { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('group').querySelector('input')!, { key: 'Enter' })
     expect(onAdd).not.toHaveBeenCalled()
     await advance()
     expect(bodies).toHaveLength(0)
@@ -264,7 +264,7 @@ describe('RecipePanel', () => {
     expect(line()).toBeNull()
     await advance()
     expect(bodies).toHaveLength(0)
-    fireEvent.keyDown(screen.getByRole('dialog').querySelector('input')!, { key: 'Enter' })
+    fireEvent.keyDown(screen.getByRole('group').querySelector('input')!, { key: 'Enter' })
     expect(onAdd).not.toHaveBeenCalled()
   })
 

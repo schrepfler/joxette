@@ -95,6 +95,7 @@ if (typeof document !== 'undefined' && !document.getElementById('jx-button-style
   background: var(--ink-wash);
   border-color: var(--ink-primary);
 }
+.jx-button[data-variant="secondary"][aria-expanded="true"] { background: var(--ink-wash); border-color: var(--ink-primary); }
 .jx-button[data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--ink-wash);
   color: var(--ink-primary);

@@ -375,7 +375,7 @@ panel under the query lists them in order, each with its default, so other value
   - a comparison with a list (`A.plan = $plan`, which never matches);
   - a field of the sequence (`SEQ.plan`).
 
-**Use a parameter**, in the Timing panel for "Cap at" and "Fixed wait", makes the wait a parameter: it adds
+**Use a parameter**, in the timing form for "Cap at" and "Fixed wait", makes the wait a parameter: it adds
 `param cap = 2s` below the other `param` lines (or as the first line) and writes `$cap` instead of the duration, as one undo
 step. A name that is taken or invalid blocks Apply.
 
@@ -438,7 +438,7 @@ the rest of the menu works.
 
 **Without blanks** (Start at, Stop after, Remove repeats) the item shows its SOL and adds it at once, as one undo step.
 
-**With blanks** a form opens where the Timing panel does (one of the two at a time), showing the line it will write:
+**With blanks** a form opens under the step in the model, where the timing form does (one of the two at a time; above the steps when the click has none), showing the line it will write:
 
 - The clicked step (`target`) and the clicked event are filled in. Another step is a choice of the steps before the clicked
   one, the first selected. The operator starts as `=`, or `>` before a duration.
@@ -474,7 +474,9 @@ unless something in front of the service adds it; the error shows in the dialog.
 - **Next event.** An event's menu lists what follows the match most often, "Then `paid` · 60%"; picking one adds it to the end
   of the pattern.
 - **Counts.** The timing item of a gap shows its median and p90, and "Show in Paths" the number of sequences on the same path.
-- **Timing panel.** A slider sets the duration, up to the recorded waits. Under it the panel says what the change does:
+- **Timing form.** It opens right under the step's row in the model, so only the rows below move; the button that opened it is
+  marked and closes it again. Opening it from an event's menu brings the Model tab up. The rule is a row of segments with its
+  value beside it. A slider sets the duration, up to the recorded waits. Under it the form says what the change does:
   "First 100 entities replay in 4h instead of 2d". The query changes only on Apply.
 
 **Several events.** Shift-click (or Shift with the arrow keys) selects the events of one row between two chips. "Use these

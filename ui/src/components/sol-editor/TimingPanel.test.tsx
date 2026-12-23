@@ -34,18 +34,17 @@ describe('TimingPanel', () => {
   it('offers the four rules and shows the scope', () => {
     setup()
     for (const l of ['Cut', 'Cap at', 'Fixed wait', 'Scale by']) expect(screen.getByLabelText(l)).toBeTruthy()
-    expect(screen.getByText('This element')).toBeTruthy()
+    expect(screen.getByRole('group', { name: /^Timing for / })).toBeTruthy()
     cleanup()
     setup('from-here')
-    expect(screen.getByText('From here on')).toBeTruthy()
+    expect(screen.getByRole('group', { name: /^Timing from .* on$/ })).toBeTruthy()
   })
 
-  it('previews a cap and shows the row hints', () => {
+  it('previews a cap', () => {
     setup()
     fireEvent.click(screen.getByLabelText('Cap at'))
     fireEvent.change(duration(), { target: { value: '2s' } })
     expect(screen.getByText('set Gap1.pace = least(Gap1.dt, 2s)')).toBeTruthy()
-    expect(screen.getByText('median 3s · p90 2min')).toBeTruthy()
   })
 
   it('applies the Task 1 timing edit', () => {

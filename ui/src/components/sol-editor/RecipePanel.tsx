@@ -187,16 +187,13 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
   }
 
   return (
-    <form ref={rootRef} role="dialog" aria-label={title} onKeyDown={onKeyDown} onSubmit={(e) => e.preventDefault()}
-      style={{
-        background: 'var(--surface-paper)', border: '1px solid var(--rule)', padding: 12, display: 'grid', gap: 8, maxWidth: 360,
-        gridTemplateColumns: 'minmax(0, 1fr)', overflowWrap: 'anywhere',
-      }}>
-      <div style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{title}</div>
+    <form ref={rootRef} role="group" aria-label={title} className="sol-inline" onKeyDown={onKeyDown} onSubmit={(e) => e.preventDefault()}>
+      <div style={{ fontWeight: 600 }}>{title}</div>
+      <div className="sol-inline-line" style={{ alignItems: 'flex-end' }}>
       {fields.map((p) => (
         <Fragment key={p.name}>
-          <label style={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-            <span>{p.name}</span>
+          <label style={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)', flex: p.type === 'operator' ? '0 0 64px' : '1 1 110px', minWidth: 0 }}>
+            <span className="sol-inline-note">{p.name}</span>
             {control(p)}
           </label>
           {unsure(p) && (
@@ -212,15 +209,18 @@ export function RecipePanel({ recipe, click, query, hints, scan, stale = false, 
           )}
         </Fragment>
       ))}
-      {line !== undefined && <code data-testid="recipe-line" style={{ ...mono, color: 'var(--ink-primary)' }}>{line}</code>}
+      </div>
+      {line !== undefined && <code data-testid="recipe-line">{line}</code>}
       {/* always there, so that a change is announced */}
       <div aria-live="polite" data-testid="recipe-problem" id={`${id}-problem`}
         style={{ color: wrong !== null && !edited ? 'var(--ink-secondary)' : 'var(--signal-error-ink)', fontSize: 12 }}>{problem}</div>
-      <div role="status" data-testid="recipe-effect" style={{ color: 'var(--ink-secondary)', fontSize: 12 }}>{effectText(counted)}</div>
-      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+      <div className="sol-inline-line">
+        <span role="status" data-testid="recipe-effect" className="sol-inline-note">{effectText(counted)}</span>
+        <span className="sol-inline-actions">
         <Button type="button" size="sm" onClick={onCancel}>Cancel</Button>
         <Button type="button" size="sm" variant="primary" disabled={!ready} aria-describedby={problem !== null ? `${id}-problem` : undefined}
           onClick={add}>Add</Button>
+        </span>
       </div>
     </form>
   )

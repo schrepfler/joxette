@@ -166,7 +166,7 @@ export function StreamReplayDialog({ stream, entityId, initialSpeed = 1, initial
       + (progress ? ` · ${fmt(progress.sentCount)} sent${progress.errorCount ? ` · ${fmt(progress.errorCount)} errors` : ''}` : '')
 
   return (
-    <ModalDialog title={`Replay ${stream.name} to topic`} onClose={onClose} style={{ maxWidth: 520 }}>
+    <ModalDialog className="jx-modal sol-dialog" title={`Replay ${stream.name} to topic`} onClose={onClose} style={{ maxWidth: 520 }}>
       <div style={{ display: 'grid', gap: 10 }}>
         <label style={field}>
           <span>Target topic</span>

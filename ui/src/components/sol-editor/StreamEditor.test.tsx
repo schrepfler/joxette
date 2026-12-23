@@ -694,25 +694,23 @@ describe('StreamEditor final fixes', () => {
     expect(screen.getByRole('menuitem', { name: /Exclude this entity/ })).toBeTruthy()
   })
 
-  it('I2: the timing panel takes focus, handles Escape on itself only, and returns focus on Cancel', async () => {
+  it('I2: the timing panel takes focus, and returns it on Cancel and on Escape', async () => {
     await setup()
     await advance(300)
     await act(async () => { calls[0].resolve(result()) })
     const cap = screen.getByRole('button', { name: 'Cap… gap 1' })
     cap.focus()
     fireEvent.click(cap)
-    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    const panel = screen.getByRole('group', { name: /^Timing / })
     expect(panel.contains(document.activeElement)).toBe(true)
     expect((document.activeElement as HTMLInputElement).checked).toBe(true)
-    fireEvent.keyDown(document.body, { key: 'Escape' })
-    expect(screen.getByRole('dialog', { name: 'Timing' })).toBeTruthy()
     fireEvent.click(within(panel).getByRole('button', { name: 'Cancel' }))
     await advance(0)
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(screen.queryByRole('group', { name: /^Timing / })).toBeNull()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cap… gap 1' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(screen.queryByRole('group', { name: /^Timing / })).toBeNull()
   })
 
   it('I2: Timing picked from the menu takes focus, and Escape there returns it to the element', async () => {
@@ -727,11 +725,11 @@ describe('StreamEditor final fixes', () => {
     item.focus()
     await act(async () => { fireEvent.keyDown(item, { key: 'Enter' }) })
     await advance(0)
-    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    const panel = screen.getByRole('group', { name: /^Timing / })
     expect(panel.contains(document.activeElement)).toBe(true)
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Escape' })
     await advance(0)
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(screen.queryByRole('group', { name: /^Timing / })).toBeNull()
     expect(document.activeElement).toBe(chip())
   })
 
@@ -799,7 +797,7 @@ describe('StreamEditor final fixes', () => {
     type(shifted)
     await advance(300)
     await act(async () => { calls[1].resolve(resultFor(shifted)) })
-    const panel = screen.getByRole('dialog', { name: 'Timing' })
+    const panel = screen.getByRole('group', { name: /^Timing / })
     expect(within(panel).queryByRole('alert')).toBeNull()
     fireEvent.click(within(panel).getByRole('button', { name: 'Apply' }))
     expect(text()).toContain('match   created >> Gap1()* >> paid')
@@ -816,7 +814,7 @@ describe('StreamEditor final fixes', () => {
     const r = result()
     r.model = r.model.filter((m) => m.kind !== 'gap')
     await act(async () => { calls[1].resolve(r) })
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(screen.queryByRole('group', { name: /^Timing / })).toBeNull()
   })
 })
 
@@ -2673,7 +2671,7 @@ describe('StreamEditor recipes', () => {
 
 describe('StreamEditor recipe form', () => {
   const PICKED = `${DEFAULT.replace('>> paid', '>> Paid(paid)')}\nfilter Paid[0].plan = 'pro'`
-  const form = () => screen.queryByRole('dialog', { name: 'Keep only entities where' })
+  const form = () => screen.queryByRole('group', { name: 'Keep only entities where' })
   const field = () => screen.getByLabelText('field') as HTMLInputElement
   const addButton = () => screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement
   const fill = () => {
@@ -2727,17 +2725,42 @@ describe('StreamEditor recipe form', () => {
     expect(document.activeElement).toBe(chip())
   })
 
-  it('replaces an open Timing panel, and Timing replaces it', async () => {
+  it('replaces an open Timing form, and Timing replaces it', async () => {
     await start()
+    const timing = () => screen.queryByRole('group', { name: /^Timing / })
     fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
     await pick()
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    expect(timing()).toBeNull()
     expect(form()).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cap… gap 1' }))
     expect(form()).toBeNull()
-    expect(screen.getByRole('dialog', { name: 'Timing' })).toBeTruthy()
+    expect(timing()).toBeTruthy()
+  })
+
+  it('a Timing form opens right under its step, and its button closes it', async () => {
+    await start()
+    const cap = screen.getByRole('button', { name: 'Cap… gap 1' })
+    fireEvent.click(cap)
+    const timing = screen.getByRole('group', { name: /^Timing / })
+    expect(cap.closest('li')!.nextElementSibling!.contains(timing)).toBe(true)
+    expect(cap.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Scale… gap 1' }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(cap)
+    expect(screen.queryByRole('group', { name: /^Timing / })).toBeNull()
+  })
+
+  it('outlives a look at another tab, and a form opened there brings the model back', async () => {
+    await start()
     await pick()
-    expect(screen.queryByRole('dialog', { name: 'Timing' })).toBeNull()
+    fill()
+    fireEvent.click(screen.getByRole('tab', { name: 'Fields' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Model' }))
+    expect(within(form()!).getByTestId('recipe-line')).toBeTruthy()
+    fireEvent.click(within(form()!).getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Fields' }))
+    await pick()
+    expect(screen.getByRole('tab', { name: 'Model' }).getAttribute('aria-selected')).toBe('true')
+    expect(form()).toBeTruthy()
   })
 
   it('still targets its step after text above it is edited, keeping what was typed', async () => {
@@ -2836,7 +2859,7 @@ describe('StreamEditor recipe form', () => {
     if (!edited.includes('paid')) r.model = r.model.filter((m) => m.label !== 'paid')
     await act(async () => { calls[1].resolve(r) })
     await advance(0)
-    const mine = screen.getByRole('dialog', { name: 'Mine' })
+    const mine = screen.getByRole('group', { name: 'Mine' })
     fireEvent.change(within(mine).getByLabelText('name'), { target: { value: 'paid' } })
     fireEvent.click(within(mine).getByRole('button', { name: 'Add' }))
     expect(text()).toBe(`${edited}\nfilter 'paid' in SEQ.name`)

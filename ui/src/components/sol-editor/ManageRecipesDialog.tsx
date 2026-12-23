@@ -107,7 +107,7 @@ export function ManageRecipesDialog({ recipes, onClose }: { recipes: SolRecipe[]
   }
 
   return (
-    <ModalDialog title="Manage recipes" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
+    <ModalDialog className="jx-modal sol-dialog" title="Manage recipes" onClose={onClose} style={{ width: 'min(520px, 100%)' }}>
       <div ref={rootRef} onKeyDown={onKeyDown} style={{ display: 'grid', gap: 10 }}>
         {saved.length === 0 ? <p style={{ margin: 0 }}>No saved recipes</p> : (
           <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8, maxHeight: '50vh', overflow: 'auto' }}>
